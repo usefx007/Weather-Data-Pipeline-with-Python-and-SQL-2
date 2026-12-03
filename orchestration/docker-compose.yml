@@ -1,0 +1,144 @@
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.10.4
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:?Set POSTGRES_USER in the root .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env}@postgres/${POSTGRES_DB:?Set POSTGRES_DB in the root .env}
+    AIRFLOW__CORE__FERNET_KEY: "${AIRFLOW_FERNET_KEY:-}"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.basic_auth'
+    AIRFLOW_ADMIN_USERNAME: "${AIRFLOW_ADMIN_USERNAME:?Set AIRFLOW_ADMIN_USERNAME in the root .env}"
+    AIRFLOW_ADMIN_FIRSTNAME: "${AIRFLOW_ADMIN_FIRSTNAME:?Set AIRFLOW_ADMIN_FIRSTNAME in the root .env}"
+    AIRFLOW_ADMIN_LASTNAME: "${AIRFLOW_ADMIN_LASTNAME:?Set AIRFLOW_ADMIN_LASTNAME in the root .env}"
+    AIRFLOW_ADMIN_EMAIL: "${AIRFLOW_ADMIN_EMAIL:?Set AIRFLOW_ADMIN_EMAIL in the root .env}"
+    AIRFLOW_ADMIN_PASSWORD: "${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in the root .env}"
+    # Project & SQL Server Environment Variables
+    WEATHER_PROJECT_ROOT: /opt/project
+    WEATHER_PYTHON: /opt/project_venv/bin/python
+    DB_AUTH: "sql"
+    DB_SERVER: "mssql"
+    DB_PORT: "1433"
+    DB_NAME: "WeatherDataWarehouse"
+    DB_DATABASE: "WeatherDataWarehouse"
+    DB_USER: "${DB_USER:?Set DB_USER in the root .env}"
+    DB_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in the root .env}"
+    DB_TRUST_SERVER_CERTIFICATE: "${DB_TRUST_SERVER_CERTIFICATE:-yes}"
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./logs:/opt/airflow/logs
+    - ./plugins:/opt/airflow/plugins
+    - ../:/opt/project
+    - project_venv:/opt/project_venv
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:?Set POSTGRES_USER in the root .env}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env}"
+      POSTGRES_DB: "${POSTGRES_DB:?Set POSTGRES_DB in the root .env}"
+    volumes:
+      - postgres_db_volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      DB_USER: "${DB_USER:?Set DB_USER in the root .env}"
+      MSSQL_SA_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in the root .env}"
+      MSSQL_PID: "Express"
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql_data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", '/opt/mssql-tools*/bin/sqlcmd -S localhost -U "$${DB_USER:-sa}" -P "$${MSSQL_SA_PASSWORD}" -C -Q "SELECT 1" || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: always
+
+  mssql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      DB_USER: "${DB_USER:?Set DB_USER in the root .env}"
+      DB_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in the root .env}"
+    volumes:
+      - ../:/opt/project
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        : "$${DB_USER:?DB_USER must be configured in the root .env}"
+        : "$${DB_PASSWORD:?DB_PASSWORD must be configured in the root .env}"
+        SQLCMD=$$(find /opt/mssql-tools* -name sqlcmd | head -n 1)
+        test -n "$$SQLCMD" || { echo "sqlcmd was not found in the SQL Server image" >&2; exit 1; }
+        "$$SQLCMD" -S mssql -U "$${DB_USER}" -P "$${DB_PASSWORD}" -C -i "/opt/project/database/sql/01_create_database.sql"
+        "$$SQLCMD" -S mssql -U "$${DB_USER}" -P "$${DB_PASSWORD}" -C -i "/opt/project/database/sql/02_seed_cities.sql"
+    depends_on:
+      mssql:
+        condition: service_healthy
+    restart: "no"
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /opt/airflow/logs /opt/airflow/plugins
+        airflow db migrate
+        airflow users create \
+          --username "$${AIRFLOW_ADMIN_USERNAME}" \
+          --firstname "$${AIRFLOW_ADMIN_FIRSTNAME}" \
+          --lastname "$${AIRFLOW_ADMIN_LASTNAME}" \
+          --role Admin \
+          --email "$${AIRFLOW_ADMIN_EMAIL}" \
+          --password "$${AIRFLOW_ADMIN_PASSWORD}"
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres_db_volume:
+  project_venv:
+  mssql_data:
