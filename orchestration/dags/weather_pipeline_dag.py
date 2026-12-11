@@ -1,17 +1,26 @@
 import logging
-from datetime import datetime, timedelta
+import os
+from datetime import timedelta
+
+import pendulum
 from airflow import DAG
 from airflow.operators.bash import BashOperator
 
 logger = logging.getLogger("airflow.task")
 
-PROJECT_ROOT = "/opt/project"
-PYTHON_BIN = "/opt/project_venv/bin/python"
+PROJECT_ROOT = os.environ.get("WEATHER_PROJECT_ROOT", "/opt/project")
+PYTHON_BIN = os.environ.get("WEATHER_PYTHON", "/opt/project_venv/bin/python")
 
-M1_DIR = f"{PROJECT_ROOT}/extraction"
-M2_DIR = f"{PROJECT_ROOT}/transformation"
 M3_DIR = f"{PROJECT_ROOT}/database"
-STAGING_CSV = f"{PROJECT_ROOT}/data/processed/weather_staging.csv"
+BATCH_SCRIPT = f"{PROJECT_ROOT}/orchestration/run_batch.py"
+BATCH_ENV = {
+    "WEATHER_RUN_ID": "{{ run_id }}",
+    "WEATHER_REFERENCE_DATE": "{{ data_interval_end.isoformat() }}",
+}
+
+
+def batch_cmd(stage):
+    return f'"{PYTHON_BIN}" "{BATCH_SCRIPT}" {stage}'
 
 
 def log_task_success(context):
@@ -48,7 +57,7 @@ default_args = {
 with DAG(
     dag_id="weather_pipeline_dag",
     description="End-to-End Weather Data Pipeline: Extract -> Transform -> Load",
-    start_date=datetime(2026, 1, 1),
+    start_date=pendulum.datetime(2026, 1, 1, tz="UTC"),
     schedule="@daily",
     catchup=False,
     max_active_runs=1,
@@ -59,19 +68,22 @@ with DAG(
     # 1. Extract (Member 1)
     extract_task = BashOperator(
         task_id="extract_weather_data",
-        bash_command=f'cd "{M1_DIR}" && "{PYTHON_BIN}" extract_weather.py',
+        bash_command=batch_cmd("extract"),
+        env=BATCH_ENV, append_env=True,
     )
 
     # 2. Transform & Clean (Member 2)
     transform_task = BashOperator(
         task_id="transform_and_clean_data",
-        bash_command=f'cd "{M2_DIR}" && "{PYTHON_BIN}" pipeline.py',
+        bash_command=batch_cmd("transform"),
+        env=BATCH_ENV, append_env=True,
     )
 
     # 3. Load & Validate in Database (Member 3)
     load_staging_task = BashOperator(
         task_id="load_staging",
-        bash_command=db_stage_cmd(f'--stage load-staging --csv "{STAGING_CSV}"'),
+        bash_command=batch_cmd("load-staging"),
+        env=BATCH_ENV, append_env=True,
         do_xcom_push=True,
     )
 

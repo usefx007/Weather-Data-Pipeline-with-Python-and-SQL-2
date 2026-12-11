@@ -1,1 +1,1 @@
-requirements: pandas>=2.0
+pandas>=2.0,<4

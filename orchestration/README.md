@@ -1,68 +1,63 @@
-# Workflow Orchestration
+# Docker and automated Airflow operations
 
-Apache Airflow coordinates the extraction, transformation, and SQL Server loading stages through `weather_pipeline_dag`. The local stack is described by `docker-compose.yml`. PostgreSQL 15 is included only as Airflow's metadata database; the weather warehouse is Microsoft SQL Server 2022.
+The root `compose.yaml` defines SQL Server 2022 Express (weather warehouse), PostgreSQL 15 (Airflow metadata only), SQL Server initializer, Airflow initializer, webserver and scheduler (LocalExecutor). The custom image retains Airflow 2.10.4 and uses Python 3.11 for an isolated ETL virtual environment. This is a local educational stack, not a hardened production deployment.
 
-## Services defined in Compose
+## Start from repository root
 
-| Service | Purpose |
-|---|---|
-| `airflow-webserver` | Airflow UI and API on port 8080 |
-| `airflow-scheduler` | Runs scheduled DAG tasks using `LocalExecutor` |
-| `airflow-init` | Migrates Airflow metadata and creates the configured UI administrator |
-| `postgres` | Airflow metadata database only |
-| `mssql` | SQL Server instance hosting `WeatherDataWarehouse` |
-| `mssql-init` | Executes the SQL Server create/seed scripts at startup |
-
-The DAG runs extraction, transformation, then the database staging, validation, incremental load, daily summary, and final validation stages. It expects the project Python environment at `/opt/project_venv/bin/python`; the compose file mounts that named volume but does not build or populate it. The environment setup therefore remains an operator prerequisite.
-
-## Configure secrets
-
-From the repository root, copy `.env.example` to `.env`. Replace all `CHANGE_ME_...` values with strong unique secrets. For this compose stack, `DB_USER` must be `sa`, and `DB_PASSWORD` is used as the SQL Server `sa` password and the application's SQL login password. Set distinct values for `POSTGRES_PASSWORD` and `AIRFLOW_ADMIN_PASSWORD`.
-
-Compose does not automatically search the parent directory for `.env`. Always pass the root file explicitly from this directory:
+Copy `.env.example` to `.env` and fill the three passwords as described in the [root README](../README.md). No host Python, SQL Server, Airflow or ODBC installation is required. Docker Compose v2 and an Internet-connected Linux x86-64 Docker host are required. On Apple Silicon / ARM, use a supported x86-64 host; SQL Server container execution under emulation is not a supported target. Default ports are bound to loopback; change `AIRFLOW_PORT` or `MSSQL_PORT` in `.env` if needed.
 
 ```bash
-cd orchestration
-# Validate interpolation and rendered configuration (does not start containers)
-docker compose --env-file ../.env config
-# Start the services
-docker compose --env-file ../.env up -d
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps -a
+docker compose logs mssql-init airflow-init
 ```
 
-Missing required credentials cause Compose interpolation to fail with a message naming the missing variable. The SQL Server initialization command also checks its credentials before invoking `sqlcmd`.
-
-Open <http://localhost:8080> and sign in using `AIRFLOW_ADMIN_USERNAME` and `AIRFLOW_ADMIN_PASSWORD` from the root `.env`.
-
-## DAG and paths
-
-```text
-orchestration/
-├── dags/
-│   └── weather_pipeline_dag.py
-├── plugins/
-└── docker-compose.yml
-```
-
-The DAG uses these repository paths inside the mounted project directory:
-
-- `extraction/` — extraction task
-- `transformation/` — transformation task
-- `database/` — SQL Server load and validation tasks
-- `data/processed/weather_staging.csv` — staging CSV passed to the database stage
-
-The compose file mounts `orchestration/dags/` into Airflow's DAG directory and the repository root at `/opt/project`.
-
-## Operations
+Both init services must exit with status 0. Check scheduler and webserver health; open http://localhost:8080 (or configured port). `weather_pipeline_dag` is created unpaused, with a daily UTC schedule, two retries per task and `max_active_runs=1`. For an existing paused DAG, toggle it on or use the unpause command below. Airflow initializes its metadata schema and creates the admin only when missing; it does not reset an existing admin's password. The SQL initializer uses `sqlcmd -b` and stops on SQL errors, creates the schema and cities and applies analytics views. Start dependencies gate the scheduler on successful initialization.
 
 ```bash
-# From orchestration/
-docker compose --env-file ../.env ps
-docker compose --env-file ../.env logs -f airflow-scheduler
-docker compose --env-file ../.env down
+docker compose exec airflow-scheduler airflow dags list-import-errors
+docker compose exec airflow-scheduler airflow dags unpause weather_pipeline_dag
+docker compose exec airflow-scheduler airflow dags list-runs -d weather_pipeline_dag
 ```
 
-To inspect SQL Server from inside its container, use `sqlcmd` with the credentials configured in `.env` (do not put passwords in shell history or documentation).
+### Manual demo / runtime acceptance
 
-## Verification status and open items
+1. Check for an already active scheduled run. If none, trigger one in Airflow or run:
 
-The presence of `docker-compose.yml` does not mean the stack has been started or the DAG has been executed. Runtime verification is still required on a machine with Docker, SQL Server-compatible container support, and a populated `/opt/project_venv` volume. This repository does not contain a Dockerfile or CI/CD workflow; both remain open items.
+```bash
+docker compose exec airflow-scheduler airflow dags trigger weather_pipeline_dag
+```
+
+2. Confirm all eight tasks are successful in the Airflow Grid. Inspect extraction logs for all five cities and the requested dates; inspect `incremental_load` and `validate_final` logs for counts and success.
+3. Check database connectivity and counts (commands use environment credentials internally):
+
+```bash
+docker compose exec airflow-scheduler /opt/project_venv/bin/python -c "import sys; sys.path.insert(0,'/opt/project/database'); from src.database import test_connection; print(test_connection())"
+docker compose exec airflow-scheduler /opt/project_venv/bin/python -c "import sys; sys.path.insert(0,'/opt/project/database'); from src.database import get_engine; from sqlalchemy import text; c=get_engine().connect(); print(c.execute(text('SELECT COUNT(*) AS n, MAX(recorded_at) AS latest FROM dbo.weather_clean')).one()); print(c.execute(text('SELECT COUNT(*) FROM dbo.daily_summary')).scalar()); c.close()"
+```
+
+On a successful complete first 30-day window, expect up to 3,600 distinct hourly city records and 150 daily summaries. These are expectations, not measured live counts. Re-trigger after completion; compare row counts, newest observation and inserted/updated/unchanged counts. No duplicate city/hour keys should appear. Validate that SQL analytics views exist and return rows. Check the next scheduled run in Airflow (UTC).
+
+### Storage and reliability
+
+- SQL Server and PostgreSQL use named volumes; Airflow logs persist in `airflow_logs`.
+- `weather_data` contains `/opt/project/data/runs/<hash-of-run-id>/attempt-*/raw` and separate processed attempt directories. The original included sample snapshots are not automatically loaded by Docker. A failed attempt is archived but has no success manifest. Each transform reads only a selected successful current attempt; load-staging refuses missing or mismatched manifests.
+- Extraction uses the Airflow data interval end as the date reference, so retries use the same dates. The existing rolling 30-day window and five-day availability buffer are unchanged. This is automated batch historical ingestion, not live weather streaming. Downtime beyond the rolling window may leave gaps; backfill missing historical periods separately. `catchup=False` does not recover all missed scheduled intervals.
+- A single Airflow run at a time avoids competing staging writes. Do not run standalone database loaders concurrently with the DAG; its database locks are stage-scoped. Raw/processed archives grow over time; plan retention and backups before continuous deployment.
+
+```bash
+docker compose logs -f airflow-scheduler
+docker compose exec airflow-scheduler ls /opt/project/data/runs
+docker compose stop
+docker compose up -d
+docker compose down
+```
+
+`down` preserves named volumes. **Do not use `down -v` unless you intend to delete the warehouse, metadata, logs and archived batches.** Rebuild after code changes: `docker compose up -d --build`. Existing SQL Server / PostgreSQL passwords are not changed by editing `.env` once their volumes have initialized. Rotate credentials inside the database or use a fresh local stack. The new project name is `weather-pipeline`; older Compose volumes from `orchestration` are not automatically migrated. Back up or deliberately migrate existing data before switching. If Docker Desktop cannot bind the SQL setup files, check file-sharing permissions. If init fails, examine init logs, fix the cause, then rerun `docker compose up -d --build`.
+
+For production, upgrade maintained component versions after testing, use a least-privilege ETL login, real certificates, secret management, network controls, backups, retention, alerting and monitoring. The local demo uses `sa`, local trust of SQL Server's certificate and an optional default webserver key.
+
+## Verification status
+
+Offline tests and static checks were executed; no Docker daemon/CLI, running SQL Server, or real Airflow deployment was available in the authoring sandbox. The image build, actual Compose interpolation, Airflow DAG import, external API and end-to-end live database execution still need to be tested on a Docker host. See [upgrade report](../docs/DOCKER_AUTOMATION_UPGRADE.md).

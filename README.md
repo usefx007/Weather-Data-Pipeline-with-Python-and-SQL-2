@@ -56,7 +56,7 @@ flowchart LR
 
 ### 3. Database design and ingestion
 
-The database is `WeatherDataWarehouse`. Its schema is defined in `Member_3_Database/sql/01_create_database.sql`, with five cities seeded by `02_seed_cities.sql`. Both scripts are designed to be re-runnable without dropping existing tables.
+The database is `WeatherDataWarehouse`. Its schema is defined in `database/sql/01_create_database.sql`, with five cities seeded by `02_seed_cities.sql`. Both scripts are designed to be re-runnable without dropping existing tables.
 
 | Table | Purpose | Key / relationship |
 |---|---|---|
@@ -90,11 +90,11 @@ Each writing stage uses a transaction and a transaction-scoped SQL Server applic
 
 Daily summaries calculate average/minimum/maximum temperature, average humidity, total precipitation and average wind speed by city and UTC date. Only new or changed summary rows are written. The incremental clean and summary stages are designed to be idempotent; staging itself is a snapshot replacement, not a no-write operation.
 
-See [database documentation](Member_3_Database/README.md), [ERD](Member_3_Database/docs/ERD.md) and [testing notes](Member_3_Database/docs/TESTING.md).
+See [database documentation](database/README.md), [ERD](docs/ERD.md) and [testing notes](docs/TESTING.md).
 
 ### 4. Analytics
 
-`Member_4_Anallytics/analytics.sql` defines nine SQL Server views covering daily average/min/max temperature, seven-day moving averages, daily precipitation and precipitation statistics, humidity rankings, day-over-day changes, monthly trends and hottest/coldest days. The notebook `weather_analysis.ipynb` provides analysis and visualization using the warehouse. Run analytics separately after populating `daily_summary`.
+`analytics/analytics.sql` defines nine SQL Server views covering daily average/min/max temperature, seven-day moving averages, daily precipitation and precipitation statistics, humidity rankings, day-over-day changes, monthly trends and hottest/coldest days. The notebook `weather_analysis.ipynb` provides analysis and visualization using the warehouse. Docker initialization creates the views automatically; run the notebook separately after populating `daily_summary`.
 
 ### 5. Workflow orchestration
 
@@ -111,42 +111,37 @@ extract_weather_data
   -> validate_final
 ```
 
-Docker Compose defines Airflow webserver, scheduler and initialization services, PostgreSQL for Airflow metadata, SQL Server for weather data and a SQL Server initialization service. A separate example DAG under Member 3 is a handoff artifact, not the main DAG.
+Docker Compose defines Airflow webserver, scheduler and initialization services, PostgreSQL for Airflow metadata, SQL Server for weather data and a SQL Server initialization service. The scheduler starts only after successful database and Airflow initialization.
+
+## Quick start (Docker — recommended)
+
+Requires Docker Engine/Desktop with Compose v2, Linux x86-64 container support, Internet access, and sufficient resources (at least 8 GB allocated RAM recommended for this local stack). Do not run this stack on a production server as-is.
+
+1. Copy `.env.example` to `.env` in the repository root (`cp .env.example .env` on Bash; `Copy-Item .env.example .env` on PowerShell).
+2. Edit `.env` and set **three different nonempty passwords**: `DB_PASSWORD` (SQL Server strong password, at least 8 characters and three character classes), `POSTGRES_PASSWORD`, and `AIRFLOW_ADMIN_PASSWORD`. For simplest Compose parsing, use letters, numbers and safe punctuation, or use single-quoted dotenv values for literal dollar signs. The SQL Server container uses the `sa` login for local demonstration only. Set a random webserver secret key for shared use; do not expose the ports to the Internet.
+3. Run from the repository root:
+
+```bash
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps -a
+```
+
+Open <http://localhost:8080> and log in using the configured Airflow credentials. `mssql-init` and `airflow-init` should exit with code 0; the other four services should stay running. The DAG is unpaused on first creation and schedules its latest completed daily interval; check Airflow before manually triggering it, since a run may already be queued. See [operations and verification](orchestration/README.md) for logs, SQL queries and troubleshooting. Docker startup has not been executed in the development sandbox.
 
 ## Repository structure
 
 ```text
-Weather-Data-Pipeline-with-Python-and-SQL/
-├── README.md
-├── data_contract.md
-├── Member 1 — Data Extraction/
-│   ├── config.py
-│   ├── extract_weather.py
-│   ├── raw_data/
-│   ├── requirements.txt
-│   └── tests/
-├── Member 2 — Data Cleaning & Transformation/
-│   ├── loader.py, dedup.py, cleaner.py, pipeline.py
-│   ├── output/
-│   ├── requirements.txt
-│   └── tests/
-├── Member_3_Database/
-│   ├── sql/
-│   ├── src/
-│   ├── docs/
-│   ├── notebooks/
-│   ├── airflow/
-│   ├── requirements.txt
-│   ├── requirements-dev.txt
-│   └── tests/
-├── Member_4_Anallytics/
-│   ├── analytics.sql
-│   ├── weather_analysis.ipynb
-│   └── requirements.txt
-└── Member 5 — Workflow Orchestration/
-    ├── DAGs/weather_pipeline_dag.py
-    ├── docker-compose.yml
-    └── plugins/
+├── compose.yaml             # Root entry point
+├── Dockerfile               # Airflow + separate ETL Python environment
+├── .env.example
+├── extraction/              # API client and tests
+├── transformation/          # Cleaning and tests
+├── database/                # SQL Server schema, loading, validation and tests
+├── analytics/               # SQL views and notebook
+├── orchestration/           # DAG, batch adapter, init scripts and tests
+├── data/raw/                # Original sample snapshots for local testing
+└── docs/                    # Data contract, ERD, test and upgrade reports
 ```
 
 ## Local setup and execution
@@ -162,24 +157,24 @@ python -m venv .venv
 Activate the environment (`.\.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` on Linux/macOS), then install dependencies:
 
 ```bash
-pip install -r "Member 1 — Data Extraction/requirements.txt"
-pip install -r "Member 2 — Data Cleaning & Transformation/requirements.txt"
-pip install -r Member_3_Database/requirements.txt
-pip install -r Member_4_Anallytics/requirements.txt
+pip install -r extraction/requirements.txt
+pip install -r transformation/requirements.txt
+pip install -r database/requirements.txt
+pip install -r analytics/requirements.txt
 ```
 
 ### Extract and transform
 
 ```bash
-python "Member 1 — Data Extraction/extract_weather.py"
-python "Member 2 — Data Cleaning & Transformation/pipeline.py"
+python extraction/extract_weather.py
+python transformation/pipeline.py
 ```
 
 ### Initialize SQL Server
 
-Run `Member_3_Database/sql/01_create_database.sql` followed by `02_seed_cities.sql` in SSMS, using a login with the necessary setup permissions.
+Run `database/sql/01_create_database.sql` followed by `02_seed_cities.sql` in SSMS, using a login with the necessary setup permissions.
 
-Create `Member_3_Database/.env` locally (the referenced `.env.example` is not included in this snapshot). Example for local Windows authentication:
+Create `.env` at the repository root from `.env.example`. Example for local Windows authentication:
 
 ```dotenv
 DB_SERVER=localhost
@@ -196,8 +191,8 @@ For SQL authentication, use `DB_AUTH=sql` and supply `DB_USER` and `DB_PASSWORD`
 ### Load and validate
 
 ```bash
-cd Member_3_Database
-python -m src.run_pipeline --stage load-staging --csv "../Member 2 — Data Cleaning & Transformation/output/weather_staging.csv"
+cd database
+python -m src.run_pipeline --stage load-staging --csv ../data/processed/weather_staging.csv
 python -m src.run_pipeline
 cd ..
 ```
@@ -206,22 +201,24 @@ The second command validates staging, loads clean history, validates clean data,
 
 ### Analyze
 
-Run `Member_4_Anallytics/analytics.sql` against the populated warehouse using SSMS, then launch the notebook:
+Run `analytics/analytics.sql` against the populated warehouse using SSMS, then launch the notebook:
 
 ```bash
-cd Member_4_Anallytics
+cd analytics
 jupyter notebook weather_analysis.ipynb
 ```
 
 ### Airflow and Docker Compose
 
-From `Member 5 — Workflow Orchestration`, review `docker-compose.yml` and run `docker compose up -d` after completing the prerequisites below. The Airflow UI is exposed at `http://localhost:8080`.
+Use the root-level [quick start](#quick-start-docker--recommended). The original Compose file under `orchestration/` has been replaced by `compose.yaml` at the root. The image creates `/opt/project_venv` and installs the SQL Server ODBC driver at build time. Named volumes retain SQL Server, PostgreSQL, Airflow logs and per-run data. Do not mount a volume over `/opt/project_venv`.
 
-**Deployment prerequisites and limitations:** the DAG expects `/opt/project_venv/bin/python`, but the Compose file only mounts the virtual environment volume; it does not provision that environment or install the project dependencies and Microsoft ODBC driver. Prepare these in the Airflow runtime before triggering the DAG. Verify that SQL Server initialization has completed successfully before ETL starts. Replace the bundled development credentials and review startup dependencies before using this setup outside a local demo. The current Compose configuration is not evidence of a verified one-command deployment.
+The DAG runs once per day at UTC midnight using a 30-day rolling archive window ending five days before the run's interval end. A failed city extraction prevents the batch from reaching SQL Server. Each attempt writes its own raw snapshots and processed files; manifests select only the successful current attempt. The SQL Server history continues to grow beyond 30 days through incremental loads. No real-time forecast feed or dashboard is added in this upgrade.
+
+See [upgrade report](docs/DOCKER_AUTOMATION_UPGRADE.md) for tests and runtime limitations.
 
 ## Data quality and testing
 
-The committed `quality_report.json` records a sample transformation run with 11 JSON files loaded, 7,920 input rows, 4,560 deduplicated rows (912 per city), no conflicting keys and no remaining null measurements. These are sample output statistics, not live database row counts.
+The five included raw snapshots are sample data; the automation test transforms them into 3,600 unique city/hour rows. This is an offline sample, not a live database row count.
 
 Run test suites separately from their respective member folders:
 
@@ -229,12 +226,12 @@ Run test suites separately from their respective member folders:
 # Member 1 and Member 2 (run separately in each folder)
 python -m pytest -v
 
-# Member_3_Database
+# database
 pip install -r requirements-dev.txt
 python -m pytest -v
 ```
 
-Member 3's committed testing report records **55 offline tests passed and 19 database integration tests skipped** in a sandbox without SQL Server. Live database integration tests require a configured test warehouse and `RUN_DB_TESTS=1`; follow `Member_3_Database/docs/TESTING.md`. This README review does not certify live SQL Server or Airflow execution.
+Member 3's committed testing report records **55 offline tests passed and 19 database integration tests skipped** in a sandbox without SQL Server. Live database integration tests require a configured test warehouse and `RUN_DB_TESTS=1`; follow `docs/TESTING.md`. This upgrade does not certify live SQL Server or Airflow execution. See the upgrade report for the latest offline test results.
 
 ## Team responsibilities
 
@@ -249,7 +246,7 @@ Member 3's committed testing report records **55 offline tests passed and 19 dat
 
 ## Documentation and scope
 
-- `data_contract.md` describes the upstream JSON contract. Its PostgreSQL references and proposed staging DDL are historical and must be reconciled with the implemented SQL Server schema.
+- `docs/data_contract.md` describes the upstream JSON contract. Its PostgreSQL references and proposed staging DDL are historical and must be reconciled with the implemented SQL Server schema.
 - Member 2's README also contains outdated PostgreSQL terminology; the staging CSV is consumed by SQL Server.
 - No CI/CD workflow, external SLA alerting, OpenWeatherMap integration or standalone interactive dashboard is established by the reviewed repository files.
 - This project is educational work for the DEPI Data Engineering track. No explicit software license file is included in the reviewed snapshot.
