@@ -65,7 +65,7 @@ services:
       MSSQL_SA_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       MSSQL_PID: Express
     ports:
-      - '127.0.0.1:${MSSQL_PORT:-1433}:1433'
+      - '127.0.0.1:${MSSQL_PORT:-1434}:1433'
     volumes:
       - mssql_data:/var/opt/mssql
     healthcheck:
@@ -80,6 +80,8 @@ services:
     image: mcr.microsoft.com/mssql/server:2022-latest
     environment:
       SQLCMDPASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      DASHBOARD_DB_USER: ${DASHBOARD_DB_USER:-weather_dashboard_ro}
+      DASHBOARD_DB_PASSWORD: ${DASHBOARD_DB_PASSWORD:-}
     volumes:
       - ./database/sql:/setup/database:ro
       - ./analytics/analytics.sql:/setup/analytics.sql:ro
@@ -125,6 +127,44 @@ services:
       timeout: 10s
       retries: 10
       start_period: 30s
+    restart: unless-stopped
+
+  dashboard:
+    image: weather-dashboard:local
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    environment:
+      DB_AUTH: sql
+      DB_SERVER: mssql
+      DB_PORT: '1433'
+      DB_NAME: WeatherDataWarehouse
+      DB_DRIVER: ODBC Driver 18 for SQL Server
+      DB_USER: sa
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      DASHBOARD_DB_USER: ${DASHBOARD_DB_USER:-weather_dashboard_ro}
+      DASHBOARD_DB_PASSWORD: ${DASHBOARD_DB_PASSWORD:-}
+      DB_ENCRYPT: 'yes'
+      DB_TRUST_SERVER_CERTIFICATE: ${DB_TRUST_SERVER_CERTIFICATE:-yes}
+      DASHBOARD_CACHE_TTL_SECONDS: ${DASHBOARD_CACHE_TTL_SECONDS:-300}
+      AIRFLOW_API_URL: http://airflow-webserver:8080
+      AIRFLOW_PUBLIC_URL: http://localhost:${AIRFLOW_PORT:-8080}
+      AIRFLOW_DAG_ID: weather_pipeline_dag
+      AIRFLOW_API_USERNAME: ${AIRFLOW_ADMIN_USERNAME:-admin}
+      AIRFLOW_API_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
+    ports:
+      - '127.0.0.1:${DASHBOARD_PORT:-8501}:8501'
+    depends_on:
+      mssql:
+        condition: service_healthy
+      mssql-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, 'http://localhost:8501/_stcore/health']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 25s
     restart: unless-stopped
 
 volumes:
