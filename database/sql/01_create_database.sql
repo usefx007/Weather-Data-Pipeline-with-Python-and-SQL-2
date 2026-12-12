@@ -6,9 +6,9 @@
       * Creates WeatherDataWarehouse only if it does not exist. Database options
         (RECOVERY SIMPLE, PAGE_VERIFY CHECKSUM, AUTO_CLOSE OFF) are applied ONLY
         when the database is created here; an existing database is left as is.
-      * Every table, index, key and constraint is created only if missing.
-        Running the script twice changes nothing and never drops, truncates or
-        alters existing objects or data.
+      * Every table, column migration, index, key and constraint is created only
+        if missing. Running the script twice changes nothing and never drops,
+        truncates or deletes existing objects or data.
       * No file paths: data/log files use the instance defaults.
 
     Requires: permission to CREATE DATABASE (first run) / CREATE TABLE.
@@ -42,6 +42,7 @@ BEGIN
         city_id    INT IDENTITY(1,1) NOT NULL,
         city_name  NVARCHAR(100)     NOT NULL,
         city_key   VARCHAR(50)       NOT NULL,
+        country    NVARCHAR(100)     NULL,
         latitude   DECIMAL(9,6)      NULL,
         longitude  DECIMAL(9,6)      NULL,
         CONSTRAINT PK_cities PRIMARY KEY CLUSTERED (city_id),
@@ -50,6 +51,15 @@ BEGIN
         CONSTRAINT CK_cities_longitude CHECK (longitude IS NULL OR (longitude >= -180 AND longitude <= 180))
     );
     PRINT 'Created dbo.cities';
+END
+GO
+
+-- Backward-compatible migration: add country column to existing dbo.cities tables
+IF OBJECT_ID(N'dbo.cities', N'U') IS NOT NULL
+   AND COL_LENGTH(N'dbo.cities', N'country') IS NULL
+BEGIN
+    ALTER TABLE dbo.cities ADD country NVARCHAR(100) NULL;
+    PRINT 'Added country column to dbo.cities';
 END
 GO
 
@@ -149,6 +159,9 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_weather_recorded_at' 
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_raw_weather_city_extracted' AND object_id = OBJECT_ID(N'dbo.raw_weather'))
     CREATE NONCLUSTERED INDEX IX_raw_weather_city_extracted ON dbo.raw_weather (city_id, extracted_at);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_cities_country' AND object_id = OBJECT_ID(N'dbo.cities'))
+    CREATE NONCLUSTERED INDEX IX_cities_country ON dbo.cities (country);
 GO
 
 PRINT '01_create_database.sql finished.';

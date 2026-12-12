@@ -32,7 +32,7 @@ from services.queries import (
 )
 
 st.set_page_config(
-    page_title="City Analysis | Egypt Weather Analytics",
+    page_title="City Analysis | Global Weather Analytics",
     page_icon="▪",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -61,13 +61,30 @@ if state.cities_df.empty or state.start_date is None or state.end_date is None:
     st.info("No city weather data available yet.")
     st.stop()
 
-city_names = state.cities_df["city_name"].tolist()
-name_to_id = dict(zip(state.cities_df["city_name"], state.cities_df["city_id"].astype(int)))
+all_countries = sorted(state.cities_df["country"].dropna().astype(str).unique().tolist()) if "country" in state.cities_df.columns else []
+country_options = ["All Countries"] + all_countries
 
-sel_col, info_col = st.columns([1.2, 2.8], vertical_alignment="bottom")
+c_country, sel_col, info_col = st.columns([1.05, 1.15, 2.2], vertical_alignment="bottom")
+with c_country:
+    selected_country_filter = st.selectbox("Country", options=country_options, key="city_analysis_country")
+
+filtered_cities_df = (
+    state.cities_df
+    if selected_country_filter == "All Countries" or "country" not in state.cities_df.columns
+    else state.cities_df[state.cities_df["country"] == selected_country_filter]
+)
+city_names = filtered_cities_df["city_name"].tolist()
+name_to_id = dict(zip(filtered_cities_df["city_name"], filtered_cities_df["city_id"].astype(int)))
+name_to_country = (
+    dict(zip(filtered_cities_df["city_name"], filtered_cities_df["country"].astype(str)))
+    if "country" in filtered_cities_df.columns
+    else {}
+)
+
 with sel_col:
     selected_city = st.selectbox("Select City", options=city_names, key="city_analysis_select")
 
+selected_city_country = name_to_country.get(selected_city, "Unknown")
 city_id = (name_to_id[selected_city],)
 
 try:
@@ -91,6 +108,7 @@ with info_col:
         latest_cond = wmo_code_label(latest_df.iloc[0].get("weather_code"))
     st.markdown(
         f'<div class="header-meta">'
+        f'<span class="meta-pill">Country <strong>{selected_city_country}</strong></span>'
         f'<span class="meta-pill">Latest Condition <strong>{latest_cond}</strong></span>'
         f'<span class="meta-pill">Last Observation <strong>{latest_ts_str}</strong></span>'
         f"</div>",

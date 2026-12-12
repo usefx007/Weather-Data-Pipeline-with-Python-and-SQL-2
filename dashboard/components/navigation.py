@@ -11,7 +11,7 @@ def render_sidebar_navigation() -> None:
         <div class="sidebar-brand">
             <div class="sidebar-brand-title">
                 <span class="sidebar-brand-dot"></span>
-                Egypt Weather Analytics
+                Global Weather Analytics
             </div>
             <div class="sidebar-brand-sub">DEPI | Data Engineering Track</div>
         </div>

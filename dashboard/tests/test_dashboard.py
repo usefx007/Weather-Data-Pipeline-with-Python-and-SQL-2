@@ -605,3 +605,254 @@ def test_table_statistics_query(sample_warehouse_engine):
     assert row_map["dbo.cities"] == 2
     assert row_map["dbo.weather_clean"] == 5
     assert row_map["dbo.daily_summary"] == 4
+
+
+# ---------------------------------------------------------------------------
+# 6. International 10-City / 6-Country Expansion Tests
+# ---------------------------------------------------------------------------
+
+def test_verified_cities_and_countries_match_extraction_config():
+    sys.path.insert(0, str(REPO_ROOT / "extraction"))
+    import config as extraction_config  # noqa: PLC0415
+
+    assert len(extraction_config.CITIES) == 10
+    countries = {meta["country"] for meta in extraction_config.CITIES.values()}
+    assert countries == {
+        "Egypt",
+        "Saudi Arabia",
+        "United Arab Emirates",
+        "Japan",
+        "United States",
+        "Germany",
+    }
+
+    for city_key, meta in extraction_config.CITIES.items():
+        assert city_key in queries.VERIFIED_CITY_COORDINATES
+        assert city_key in queries.VERIFIED_CITY_COUNTRIES
+        assert queries.VERIFIED_CITY_COUNTRIES[city_key] == meta["country"]
+        lat, lon = queries.VERIFIED_CITY_COORDINATES[city_key]
+        assert lat == pytest.approx(meta["latitude"])
+        assert lon == pytest.approx(meta["longitude"])
+
+
+def test_ten_city_color_palettes_are_unique_and_wcag_accessible():
+    from components import charts as charts_mod  # noqa: PLC0415
+
+    assert len(charts_mod._SERIES_PALETTE_DARK) >= 10
+    assert len(charts_mod._SERIES_PALETTE_LIGHT) >= 10
+    for c in charts_mod._SERIES_PALETTE_DARK:
+        assert _wcag_contrast(c, "#111111") >= 3.0
+    for c in charts_mod._SERIES_PALETTE_LIGHT:
+        assert _wcag_contrast(c, "#FFFFFF") >= 3.0
+
+    names = [
+        "Cairo", "Alexandria", "Mansoura", "Aswan", "Port Said",
+        "Makkah", "Dubai", "Tokyo", "Houston, Texas", "Berlin",
+    ]
+    dark_map = build_city_color_map(names, theme="dark")
+    light_map = build_city_color_map(names, theme="light")
+    assert len(set(dark_map.values())) == 10
+    assert len(set(light_map.values())) == 10
+
+
+def test_country_column_queries_search_and_sort():
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("ATTACH DATABASE ':memory:' AS dbo"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE dbo.cities (
+                    city_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    city_name TEXT NOT NULL,
+                    city_key TEXT NOT NULL UNIQUE,
+                    country TEXT NULL,
+                    latitude REAL NULL,
+                    longitude REAL NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE dbo.weather_clean (
+                    weather_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    city_id INTEGER NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    temperature_celsius REAL NULL,
+                    relative_humidity_pct REAL NULL,
+                    precipitation_mm REAL NULL,
+                    wind_speed_kmh REAL NULL,
+                    weather_code INTEGER NULL,
+                    extracted_at TEXT NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE dbo.daily_summary (
+                    summary_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    city_id INTEGER NOT NULL,
+                    summary_date TEXT NOT NULL,
+                    avg_temperature REAL NULL,
+                    min_temperature REAL NULL,
+                    max_temperature REAL NULL,
+                    avg_humidity REAL NULL,
+                    total_precipitation REAL NULL,
+                    avg_wind_speed REAL NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO dbo.cities (city_id, city_name, city_key, country, latitude, longitude) VALUES
+                (1, 'Cairo', 'cairo', 'Egypt', 30.0444, 31.2357),
+                (2, 'Tokyo', 'tokyo', 'Japan', 35.6762, 139.6503),
+                (3, 'Berlin', 'berlin', 'Germany', 52.5200, 13.4050)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO dbo.weather_clean
+                    (city_id, recorded_at, temperature_celsius, relative_humidity_pct,
+                     precipitation_mm, wind_speed_kmh, weather_code, extracted_at)
+                VALUES
+                (1, '2026-11-26T00:00:00+00:00', 20.0, 55.0, 0.0, 10.0, 0, '2026-12-02T12:00:00+00:00'),
+                (2, '2026-11-26T00:00:00+00:00', 12.0, 70.0, 1.2, 14.0, 61, '2026-12-02T12:00:00+00:00'),
+                (3, '2026-11-26T00:00:00+00:00', 5.0,  82.0, 0.4, 18.0, 3, '2026-12-02T12:00:00+00:00')
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO dbo.daily_summary
+                    (city_id, summary_date, avg_temperature, min_temperature, max_temperature,
+                     avg_humidity, total_precipitation, avg_wind_speed)
+                VALUES
+                (1, '2026-11-26', 20.0, 20.0, 20.0, 55.0, 0.0, 10.0),
+                (2, '2026-11-26', 12.0, 12.0, 12.0, 70.0, 1.2, 14.0),
+                (3, '2026-11-26', 5.0,  5.0,  5.0,  82.0, 0.4, 18.0)
+                """
+            )
+        )
+
+    cities = queries.query_cities(engine)
+    assert set(cities["country"]) == {"Egypt", "Japan", "Germany"}
+
+    cnt = queries.query_explorer_count(engine, [1, 2, 3], date(2026, 11, 26), date(2026, 11, 26), search_text="japan")
+    assert cnt == 1
+
+    page = queries.query_explorer_page(
+        engine,
+        city_ids=[1, 2, 3],
+        start_date=date(2026, 11, 26),
+        end_date=date(2026, 11, 26),
+        columns=("recorded_at", "city_name", "country", "temperature_celsius"),
+        sort_col="country",
+        sort_desc=False,
+    )
+    assert list(page["country"]) == ["Egypt", "Germany", "Japan"]
+
+    comp = queries.query_city_comparison_summary(engine, [1, 2, 3], date(2026, 11, 26), date(2026, 11, 26))
+    assert "country" in comp.columns
+    assert set(comp["country"]) == {"Egypt", "Japan", "Germany"}
+
+    mon = queries.query_pipeline_monitoring(engine)
+    assert "country" in mon["per_city"].columns
+    engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# 7. Multi-City Time-Series Focus Mode & City Selection Limit Tests
+# ---------------------------------------------------------------------------
+
+def test_contrasting_default_cities_and_focus_state_logic():
+    from components.focus_controls import (  # noqa: PLC0415
+        MAX_COMPARE_CITIES,
+        MODE_ALL,
+        MODE_COMPARE,
+        MODE_SINGLE,
+        reconcile_focus_state,
+        resolve_active_cities,
+        select_contrasting_default_cities,
+    )
+
+    summary = pd.DataFrame(
+        [
+            {"city_name": "Berlin", "avg_temperature": 5.2},
+            {"city_name": "Tokyo", "avg_temperature": 12.4},
+            {"city_name": "Alexandria", "avg_temperature": 19.1},
+            {"city_name": "Cairo", "avg_temperature": 21.5},
+            {"city_name": "Houston, Texas", "avg_temperature": 23.0},
+            {"city_name": "Dubai", "avg_temperature": 28.4},
+            {"city_name": "Makkah", "avg_temperature": 31.8},
+        ]
+    )
+    avail = sorted(summary["city_name"].tolist())
+
+    defaults = select_contrasting_default_cities(avail, summary_df=summary)
+    assert len(defaults) == MAX_COMPARE_CITIES == 3
+    # Coolest (Berlin), median (Cairo), warmest (Makkah)
+    assert defaults[0] == "Berlin"
+    assert defaults[-1] == "Makkah"
+    assert len(set(defaults)) == 3
+
+    # Fewer than 3 cities returns all available without error
+    assert select_contrasting_default_cities(["Berlin", "Tokyo"], summary_df=summary) == ["Berlin", "Tokyo"]
+    assert select_contrasting_default_cities([], summary_df=summary) == []
+
+    # Reconcile defaults and mode switches
+    mode, single, compare = reconcile_focus_state(None, avail, None, None, summary_df=summary)
+    assert mode == MODE_COMPARE
+    assert compare == defaults
+    assert single == defaults[0]
+
+    # Single City returns exactly 1 city
+    assert resolve_active_cities(MODE_SINGLE, avail, "Tokyo", compare) == ["Tokyo"]
+    # Compare Cities caps strictly at 3 even if >3 passed
+    capped = resolve_active_cities(MODE_COMPARE, avail, "Tokyo", ["Berlin", "Tokyo", "Cairo", "Dubai"])
+    assert len(capped) == 3
+    assert capped == ["Berlin", "Tokyo", "Cairo"]
+    # All Cities returns every globally selected city without cap
+    all_cities = resolve_active_cities(MODE_ALL, avail, "Tokyo", compare)
+    assert all_cities == avail
+
+    # Future city additions work dynamically without code changes
+    future_avail = avail + ["Reykjavik", "Singapore"]
+    assert resolve_active_cities(MODE_ALL, future_avail, "Reykjavik", compare) == future_avail
+
+
+def test_consistent_city_colors_across_metrics_and_segmented_control_css():
+    from components import theme as theme_mod  # noqa: PLC0415
+
+    all_names = ["Berlin", "Cairo", "Dubai", "Makkah", "Tokyo"]
+    cmap = build_city_color_map(all_names, theme="dark")
+
+    df = pd.DataFrame(
+        [
+            {"city_name": "Berlin", "summary_date": pd.Timestamp("2026-11-26"), "avg_temperature": 5.0, "avg_humidity": 80.0, "total_precipitation": 1.2, "avg_wind_speed": 15.0},
+            {"city_name": "Tokyo", "summary_date": pd.Timestamp("2026-11-26"), "avg_temperature": 12.0, "avg_humidity": 65.0, "total_precipitation": 0.4, "avg_wind_speed": 12.0},
+            {"city_name": "Makkah", "summary_date": pd.Timestamp("2026-11-26"), "avg_temperature": 31.0, "avg_humidity": 30.0, "total_precipitation": 0.0, "avg_wind_speed": 10.0},
+        ]
+    )
+    fig_temp = multi_city_metric_series_chart(df, "avg_temperature", "Temperature (°C)", "Temp", theme="dark", color_map=cmap)
+    fig_wind = multi_city_metric_series_chart(df, "avg_wind_speed", "Wind Speed (km/h)", "Wind", theme="dark", color_map=cmap)
+
+    temp_colors = {t.name: t.line.color for t in fig_temp.data}
+    wind_colors = {t.name: t.line.color for t in fig_wind.data}
+    assert temp_colors == wind_colors
+    for city, col in temp_colors.items():
+        assert col == cmap[city]
+
+    # Segmented control CSS must be present in both Dark and Light Mode
+    for mode in ("dark", "light"):
+        css = theme_mod.build_theme_css(mode)
+        assert '[data-testid="stSegmentedControl"]' in css

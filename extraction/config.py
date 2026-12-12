@@ -34,37 +34,77 @@ TEMPERATURE_UNIT: str = "celsius"
 WIND_SPEED_UNIT: str = "kmh"
 PRECIPITATION_UNIT: str = "mm"
 
-# --- Target Egyptian Cities Coordinates ---
+# --- Target International Cities Coordinates (10 Cities across 6 Countries) ---
 CITIES: Dict[str, Dict[str, Any]] = {
     "cairo": {
         "display_name": "Cairo",
+        "country": "Egypt",
         "latitude": 30.0444,
         "longitude": 31.2357,
         "folder_name": "cairo",
     },
     "alexandria": {
         "display_name": "Alexandria",
+        "country": "Egypt",
         "latitude": 31.2001,
         "longitude": 29.9187,
         "folder_name": "alexandria",
     },
     "mansoura": {
         "display_name": "Mansoura",
+        "country": "Egypt",
         "latitude": 31.0409,
         "longitude": 31.3785,
         "folder_name": "mansoura",
     },
     "aswan": {
         "display_name": "Aswan",
+        "country": "Egypt",
         "latitude": 24.0889,
         "longitude": 32.8998,
         "folder_name": "aswan",
     },
     "port_said": {
         "display_name": "Port Said",
+        "country": "Egypt",
         "latitude": 31.2653,
         "longitude": 32.3019,
         "folder_name": "port_said",
+    },
+    "makkah": {
+        "display_name": "Makkah",
+        "country": "Saudi Arabia",
+        "latitude": 21.3891,
+        "longitude": 39.8579,
+        "folder_name": "makkah",
+    },
+    "dubai": {
+        "display_name": "Dubai",
+        "country": "United Arab Emirates",
+        "latitude": 25.2048,
+        "longitude": 55.2708,
+        "folder_name": "dubai",
+    },
+    "tokyo": {
+        "display_name": "Tokyo",
+        "country": "Japan",
+        "latitude": 35.6762,
+        "longitude": 139.6503,
+        "folder_name": "tokyo",
+    },
+    "houston": {
+        "display_name": "Houston, Texas",
+        "country": "United States",
+        "latitude": 29.7604,
+        "longitude": -95.3698,
+        "folder_name": "houston",
+    },
+    "berlin": {
+        "display_name": "Berlin",
+        "country": "Germany",
+        "latitude": 52.5200,
+        "longitude": 13.4050,
+        "folder_name": "berlin",
     },
 }
 

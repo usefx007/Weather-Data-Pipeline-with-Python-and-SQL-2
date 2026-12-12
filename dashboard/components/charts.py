@@ -19,6 +19,8 @@ _SERIES_PALETTE_DARK: List[str] = [
     "#F59E0B",  # restrained amber
     "#38BDF8",  # cool sky
     "#C084FC",  # soft violet
+    "#FB7185",  # soft rose
+    "#2DD4BF",  # soft teal
 ]
 
 _SERIES_PALETTE_LIGHT: List[str] = [
@@ -30,6 +32,8 @@ _SERIES_PALETTE_LIGHT: List[str] = [
     "#B45309",  # accessible amber (5.0:1 on #FFFFFF)
     "#0369A1",  # deep sky
     "#6D28D9",  # deep violet
+    "#BE123C",  # deep rose (6.4:1 on #FFFFFF)
+    "#0F766E",  # deep teal (5.4:1 on #FFFFFF)
 ]
 
 PLOTLY_CONFIG = {"displayModeBar": False, "responsive": True}
@@ -154,15 +158,23 @@ def city_comparison_bar_chart(
     bar_fill = "rgba(34, 197, 94, 0.16)" if theme == "dark" else "rgba(22, 163, 74, 0.16)"
     bar_line = p["success_bar"]
 
+    has_country = "country" in plot_df.columns
+    customdata = plot_df["country"].fillna("Unknown") if has_country else None
+    hover = (
+        "<b>%{x}</b> (%{customdata})<br>" + metric_label + ": %{y:.2f}<extra></extra>"
+        if has_country
+        else "<b>%{x}</b><br>" + metric_label + ": %{y:.2f}<extra></extra>"
+    )
     fig = go.Figure(
         go.Bar(
             x=plot_df["city_name"],
             y=plot_df[metric_col],
+            customdata=customdata,
             text=plot_df[metric_col].map(lambda v: f"{v:.1f}" if pd.notna(v) else "N/A"),
             textposition="outside",
             textfont=dict(color=p["text_main"], size=11.5),
             marker=dict(color=bar_fill, line=dict(color=bar_line, width=1.5)),
-            hovertemplate="<b>%{x}</b><br>" + metric_label + ": %{y:.2f}<extra></extra>",
+            hovertemplate=hover,
         )
     )
     fig = _apply_base(fig, title, theme=theme, height=340)
@@ -346,6 +358,7 @@ def multi_city_metric_series_chart(
     tz_name: str = "UTC",
     chart_type: str = "line",
     theme: str = "dark",
+    color_map: Dict[str, str] | None = None,
 ) -> go.Figure:
     """Consistent dynamic multi-city time-series comparison for any weather metric."""
     if df.empty or metric_col not in df.columns:
@@ -360,7 +373,7 @@ def multi_city_metric_series_chart(
         x_col = "summary_date"
         x_title = "Date (UTC)"
 
-    color_map = build_city_color_map(plot_df["city_name"], theme=theme)
+    resolved_colors = color_map if color_map is not None else build_city_color_map(plot_df["city_name"], theme=theme)
     if chart_type == "bar":
         fig = px.bar(
             plot_df,
@@ -368,7 +381,7 @@ def multi_city_metric_series_chart(
             y=metric_col,
             color="city_name",
             barmode="group",
-            color_discrete_map=color_map,
+            color_discrete_map=resolved_colors,
             labels={x_col: x_title, metric_col: metric_label, "city_name": "City"},
         )
     else:
@@ -377,11 +390,13 @@ def multi_city_metric_series_chart(
             x=x_col,
             y=metric_col,
             color="city_name",
-            color_discrete_map=color_map,
+            color_discrete_map=resolved_colors,
             labels={x_col: x_title, metric_col: metric_label, "city_name": "City"},
         )
         fig.update_traces(line=dict(width=1.9))
-    return _apply_base(fig, title, theme=theme, height=350)
+    fig = _apply_base(fig, title, theme=theme, height=350)
+    fig.update_layout(legend=dict(itemclick="toggle", itemdoubleclick="toggleothers"))
+    return fig
 
 
 def records_per_city_bar_chart(

@@ -1,4 +1,4 @@
-"""Page 1: Overview — Minimalist monochrome Egypt Weather Analytics overview."""
+"""Page 1: Overview — Minimalist monochrome Global Weather Analytics overview."""
 from __future__ import annotations
 
 from typing import List
@@ -31,7 +31,7 @@ from services.queries import (
 )
 
 st.set_page_config(
-    page_title="Egypt Weather Analytics",
+    page_title="Global Weather Analytics",
     page_icon="▪",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -49,8 +49,8 @@ if state is None:
 
 last_update_str = format_timestamp(state.bounds.get("max_extracted_at"), state.timezone_name)
 render_header(
-    title="Egypt Weather Analytics",
-    subtitle="DEPI | Data Engineering Track · Automated Weather Data Warehouse",
+    title="Global Weather Analytics",
+    subtitle="DEPI | Data Engineering Track · Automated International Weather Data Warehouse",
     last_update_label=last_update_str,
     toggle_key="overview",
 )
@@ -101,7 +101,7 @@ with r1_c1:
     render_kpi_card(
         label="Average Temperature",
         value=format_number(kpis["avg_temperature"], 1, "°C"),
-        pill=f"{kpis['monitored_cities']} cities",
+        pill=f"{kpis['monitored_cities']} cities · {len(state.selected_countries)} {'country' if len(state.selected_countries) == 1 else 'countries'}",
         subtext=f"Mean across {window_label}",
         sparkline_values=_daily_sparkline(daily_df, "avg_temperature", "mean"),
         theme=active_theme,

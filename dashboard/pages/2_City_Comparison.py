@@ -5,10 +5,12 @@ import streamlit as st
 
 from components.charts import (
     PLOTLY_CONFIG,
+    build_city_color_map,
     city_comparison_bar_chart,
     multi_city_metric_series_chart,
 )
 from components.filters import render_sidebar_filters
+from components.focus_controls import render_timeseries_focus_controls
 from components.metrics import (
     format_timestamp,
     load_custom_css,
@@ -24,7 +26,7 @@ from services.queries import (
 )
 
 st.set_page_config(
-    page_title="City Comparison | Egypt Weather Analytics",
+    page_title="City Comparison | Global Weather Analytics",
     page_icon="▪",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -108,84 +110,112 @@ with c_rank:
     )
 
 # ---------------------------------------------------------------------------
-# 2. Multi-City Interactive Time-Series Comparison
+# 2. Multi-City Interactive Time-Series Comparison (with Focus Mode)
 # ---------------------------------------------------------------------------
 render_section_title(f"Multi-City {state.granularity} Time-Series")
+
+available_ts_cities = sorted(series_df["city_name"].dropna().unique().tolist()) if not series_df.empty else []
+city_color_map = build_city_color_map(state.cities_df["city_name"], theme=active_theme)
+
+_focus_mode, active_ts_cities = render_timeseries_focus_controls(
+    available_cities=available_ts_cities,
+    summary_df=summary_df,
+    key_prefix="cmp_ts",
+)
+
+focused_series_df = (
+    series_df[series_df["city_name"].isin(active_ts_cities)]
+    if active_ts_cities and not series_df.empty
+    else series_df.iloc[0:0]
+)
+
 tab_temp, tab_hum, tab_prec, tab_wind = st.tabs(["Temperature", "Humidity", "Precipitation", "Wind Speed"])
 
 is_hourly = state.granularity == "Hourly"
 
-with tab_temp:
-    st.plotly_chart(
-        multi_city_metric_series_chart(
-            series_df,
-            metric_col="temperature_celsius" if is_hourly else "avg_temperature",
-            metric_label="Temperature (°C)",
-            title=f"Multi-City {state.granularity} Temperature (°C)",
-            granularity=state.granularity,
-            tz_name=state.timezone_name,
-            chart_type="line",
-            theme=active_theme,
-        ),
-        use_container_width=True,
-        config=PLOTLY_CONFIG,
-    )
+if not active_ts_cities:
+    with tab_temp:
+        st.info("Select at least one city above to display Temperature trends.")
+    with tab_hum:
+        st.info("Select at least one city above to display Humidity trends.")
+    with tab_prec:
+        st.info("Select at least one city above to display Precipitation trends.")
+    with tab_wind:
+        st.info("Select at least one city above to display Wind Speed trends.")
+else:
+    with tab_temp:
+        st.plotly_chart(
+            multi_city_metric_series_chart(
+                focused_series_df,
+                metric_col="temperature_celsius" if is_hourly else "avg_temperature",
+                metric_label="Temperature (°C)",
+                title=f"Multi-City {state.granularity} Temperature (°C)",
+                granularity=state.granularity,
+                tz_name=state.timezone_name,
+                chart_type="line",
+                theme=active_theme,
+                color_map=city_color_map,
+            ),
+            use_container_width=True,
+            config=PLOTLY_CONFIG,
+        )
 
-with tab_hum:
-    st.plotly_chart(
-        multi_city_metric_series_chart(
-            series_df,
-            metric_col="relative_humidity_pct" if is_hourly else "avg_humidity",
-            metric_label="Relative Humidity (%)",
-            title=f"Multi-City {state.granularity} Relative Humidity (%)",
-            granularity=state.granularity,
-            tz_name=state.timezone_name,
-            chart_type="line",
-            theme=active_theme,
-        ),
-        use_container_width=True,
-        config=PLOTLY_CONFIG,
-    )
+    with tab_hum:
+        st.plotly_chart(
+            multi_city_metric_series_chart(
+                focused_series_df,
+                metric_col="relative_humidity_pct" if is_hourly else "avg_humidity",
+                metric_label="Relative Humidity (%)",
+                title=f"Multi-City {state.granularity} Relative Humidity (%)",
+                granularity=state.granularity,
+                tz_name=state.timezone_name,
+                chart_type="line",
+                theme=active_theme,
+                color_map=city_color_map,
+            ),
+            use_container_width=True,
+            config=PLOTLY_CONFIG,
+        )
 
-with tab_prec:
-    st.plotly_chart(
-        multi_city_metric_series_chart(
-            series_df,
-            metric_col="precipitation_mm" if is_hourly else "total_precipitation",
-            metric_label="Precipitation (mm)",
-            title=f"Multi-City {state.granularity} Precipitation (mm)",
-            granularity=state.granularity,
-            tz_name=state.timezone_name,
-            chart_type="bar",
-            theme=active_theme,
-        ),
-        use_container_width=True,
-        config=PLOTLY_CONFIG,
-    )
+    with tab_prec:
+        st.plotly_chart(
+            multi_city_metric_series_chart(
+                focused_series_df,
+                metric_col="precipitation_mm" if is_hourly else "total_precipitation",
+                metric_label="Precipitation (mm)",
+                title=f"Multi-City {state.granularity} Precipitation (mm)",
+                granularity=state.granularity,
+                tz_name=state.timezone_name,
+                chart_type="bar",
+                theme=active_theme,
+                color_map=city_color_map,
+            ),
+            use_container_width=True,
+            config=PLOTLY_CONFIG,
+        )
 
-with tab_wind:
-    st.plotly_chart(
-        multi_city_metric_series_chart(
-            series_df,
-            metric_col="wind_speed_kmh" if is_hourly else "avg_wind_speed",
-            metric_label="Wind Speed (km/h)",
-            title=f"Multi-City {state.granularity} Wind Speed (km/h)",
-            granularity=state.granularity,
-            tz_name=state.timezone_name,
-            chart_type="line",
-            theme=active_theme,
-        ),
-        use_container_width=True,
-        config=PLOTLY_CONFIG,
-    )
+    with tab_wind:
+        st.plotly_chart(
+            multi_city_metric_series_chart(
+                focused_series_df,
+                metric_col="wind_speed_kmh" if is_hourly else "avg_wind_speed",
+                metric_label="Wind Speed (km/h)",
+                title=f"Multi-City {state.granularity} Wind Speed (km/h)",
+                granularity=state.granularity,
+                tz_name=state.timezone_name,
+                chart_type="line",
+                theme=active_theme,
+                color_map=city_color_map,
+            ),
+            use_container_width=True,
+            config=PLOTLY_CONFIG,
+        )
 
 # ---------------------------------------------------------------------------
 # 3. Comparative Statistics Table
 # ---------------------------------------------------------------------------
 render_section_title("Comparative City Statistics")
-display_df = summary_df[
-    [
-        "city_name",
+cols_to_show = ["city_name"] + (["country"] if "country" in summary_df.columns else []) + [
         "days_count",
         "avg_temperature",
         "min_temperature",
@@ -193,10 +223,11 @@ display_df = summary_df[
         "avg_humidity",
         "total_precipitation",
         "avg_wind_speed",
-    ]
-].rename(
+]
+display_df = summary_df[cols_to_show].rename(
     columns={
         "city_name": "City",
+        "country": "Country",
         "days_count": "Days",
         "avg_temperature": "Avg Temp (°C)",
         "min_temperature": "Min Temp (°C)",

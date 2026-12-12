@@ -22,7 +22,7 @@ from services.queries import (
 )
 
 st.set_page_config(
-    page_title="Data Explorer | Egypt Weather Analytics",
+    page_title="Data Explorer | Global Weather Analytics",
     page_icon="▪",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -61,7 +61,7 @@ c_search, c_sort_col, c_sort_dir, c_size = st.columns([2.2, 1.25, 1.05, 0.8])
 with c_search:
     search_text = st.text_input(
         "Search",
-        placeholder="Filter by city name, key, or timestamp (e.g. Cairo, 2026-04)...",
+        placeholder="Filter by city, country, key, or timestamp (e.g. Tokyo, Germany, 2026-11)...",
         key="explorer_search",
     )
 with c_sort_col:
@@ -85,6 +85,7 @@ with c_size:
 default_cols = [
     "recorded_at",
     "city_name",
+    "country",
     "temperature_celsius",
     "relative_humidity_pct",
     "precipitation_mm",
@@ -198,7 +199,7 @@ with nav_r:
     st.download_button(
         label=f"Export CSV ({format_number(len(export_df), integer=True)} rows)",
         data=csv_bytes,
-        file_name=f"egypt_weather_{state.start_date.isoformat()}_to_{state.end_date.isoformat()}.csv",
+        file_name=f"global_weather_{state.start_date.isoformat()}_to_{state.end_date.isoformat()}.csv",
         mime="text/csv",
         use_container_width=True,
     )

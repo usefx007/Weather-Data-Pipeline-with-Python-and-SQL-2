@@ -24,7 +24,7 @@ from services.database import check_connection, sanitize_error
 from services.queries import get_pipeline_monitoring, get_table_statistics
 
 st.set_page_config(
-    page_title="Data Pipeline & Monitoring | Egypt Weather Analytics",
+    page_title="Data Pipeline & Monitoring | Global Weather Analytics",
     page_icon="▪",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -255,6 +255,10 @@ with col_left:
                     <span class="kv-value">{format_timestamp(bounds.get("max_recorded_at"), tz_name)} {render_status_badge(obs_label, obs_cls)}</span>
                 </div>
                 <div class="kv-row">
+                    <span class="kv-label">Monitored Coverage</span>
+                    <span class="kv-value">{mon["total_cities"]} cities · {per_city_df["country"].nunique() if not per_city_df.empty and "country" in per_city_df.columns else 0} countries</span>
+                </div>
+                <div class="kv-row">
                     <span class="kv-label">Processed Hourly Records</span>
                     <span class="kv-value">{format_number(total_rows, integer=True)}</span>
                 </div>
@@ -332,18 +336,17 @@ if not per_city_df.empty:
     cov_df["Latest Extraction"] = cov_df["latest_extraction"].apply(
         lambda v: format_timestamp(v.to_pydatetime() if pd.notna(v) else None, tz_name)
     )
-    display_cov = cov_df[
-        [
-            "city_name",
+    cov_cols = ["city_name"] + (["country"] if "country" in cov_df.columns else []) + [
             "hourly_records",
             "daily_summary_count",
             "First Observation",
             "Latest Observation",
             "Latest Extraction",
-        ]
-    ].rename(
+    ]
+    display_cov = cov_df[cov_cols].rename(
         columns={
             "city_name": "City",
+            "country": "Country",
             "hourly_records": "Hourly Records",
             "daily_summary_count": "Daily Summaries",
         }

@@ -3,20 +3,20 @@
 Design principles:
 - Zero SELECT * statements: every query enumerates exact verified columns.
 - Parameterized queries via SQLAlchemy text() and expanding bindparam().
-- SQL-side aggregations for KPIs, heatmaps, and monitoring checks.
-- Verified fallback city coordinates from extraction/config.py when dbo.cities
-  latitude/longitude columns are NULL.
+- SQL-side aggregations for KPIs, comparisons, and monitoring checks.
+- Verified fallback city coordinates and countries from extraction/config.py when
+  dbo.cities columns are NULL or before a legacy database has been migrated.
 - Configurable Streamlit cache TTL via DASHBOARD_CACHE_TTL_SECONDS.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from datetime import date, timedelta
+from typing import Any, Dict, Sequence, Tuple
 
 import pandas as pd
 import streamlit as st
 from sqlalchemy import bindparam, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from services.database import get_cache_ttl_seconds, get_engine
 
@@ -28,12 +28,33 @@ VERIFIED_CITY_COORDINATES: Dict[str, Tuple[float, float]] = {
     "mansoura": (31.0409, 31.3785),
     "aswan": (24.0889, 32.8998),
     "port_said": (31.2653, 32.3019),
+    "makkah": (21.3891, 39.8579),
+    "dubai": (25.2048, 55.2708),
+    "tokyo": (35.6762, 139.6503),
+    "houston": (29.7604, -95.3698),
+    "berlin": (52.5200, 13.4050),
+}
+
+# Verified country mapping matching extraction/config.py verbatim.
+# Used only when dbo.cities.country is NULL or not yet migrated.
+VERIFIED_CITY_COUNTRIES: Dict[str, str] = {
+    "cairo": "Egypt",
+    "alexandria": "Egypt",
+    "mansoura": "Egypt",
+    "aswan": "Egypt",
+    "port_said": "Egypt",
+    "makkah": "Saudi Arabia",
+    "dubai": "United Arab Emirates",
+    "tokyo": "Japan",
+    "houston": "United States",
+    "berlin": "Germany",
 }
 
 # Verified selectable columns for Data Explorer (whitelist prevents SQL injection).
 EXPLORER_COLUMNS: Dict[str, Tuple[str, str]] = {
     "recorded_at": ("w.recorded_at", "Observation Time (UTC)"),
     "city_name": ("c.city_name", "City"),
+    "country": ("c.country", "Country"),
     "city_key": ("c.city_key", "City Key"),
     "temperature_celsius": ("w.temperature_celsius", "Temperature (°C)"),
     "relative_humidity_pct": ("w.relative_humidity_pct", "Relative Humidity (%)"),
@@ -51,6 +72,31 @@ def _utc_bounds_from_dates(start_date: date, end_date: date) -> Tuple[str, str]:
     start_ts = f"{start_date.isoformat()}T00:00:00+00:00"
     end_excl = (end_date + timedelta(days=1)).isoformat() + "T00:00:00+00:00"
     return start_ts, end_excl
+
+
+def _has_country_column(conn: Connection) -> bool:
+    """Return True if dbo.cities already has the country column (backward-compatible)."""
+    try:
+        conn.execute(text("SELECT country FROM dbo.cities WHERE 1 = 0"))
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _apply_country_fallback(df: pd.DataFrame) -> pd.DataFrame:
+    """Ensure a populated `country` column using dbo.cities.country or verified config."""
+    if df.empty or "city_key" not in df.columns:
+        return df
+    out = df.copy()
+    if "country" not in out.columns:
+        out["country"] = None
+    for idx, row in out.iterrows():
+        val = row.get("country")
+        if pd.isna(val) or not str(val).strip():
+            out.at[idx, "country"] = VERIFIED_CITY_COUNTRIES.get(
+                str(row["city_key"]).lower(), "Unknown"
+            )
+    return out
 
 
 def _apply_coordinate_fallback(df: pd.DataFrame) -> pd.DataFrame:
@@ -86,14 +132,16 @@ def _apply_coordinate_fallback(df: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 def query_cities(engine: Engine) -> pd.DataFrame:
-    sql = text(
-        "SELECT city_id, city_name, city_key, latitude, longitude "
-        "FROM dbo.cities "
-        "ORDER BY city_name ASC"
-    )
     with engine.connect() as conn:
+        has_country = _has_country_column(conn)
+        country_expr = "country, " if has_country else ""
+        sql = text(
+            f"SELECT city_id, city_name, city_key, {country_expr}latitude, longitude "
+            "FROM dbo.cities "
+            "ORDER BY city_name ASC"
+        )
         df = pd.read_sql_query(sql, conn)
-    return _apply_coordinate_fallback(df)
+    return _apply_country_fallback(_apply_coordinate_fallback(df))
 
 
 def query_date_bounds(engine: Engine) -> Dict[str, Any]:
@@ -214,20 +262,21 @@ def query_daily_series(
 ) -> pd.DataFrame:
     if not city_ids:
         return pd.DataFrame()
-    sql = text(
-        "SELECT "
-        "  ds.summary_id, ds.city_id, c.city_name, c.city_key, ds.summary_date, "
-        "  ds.avg_temperature, ds.min_temperature, ds.max_temperature, "
-        "  ds.avg_humidity, ds.total_precipitation, ds.avg_wind_speed "
-        "FROM dbo.daily_summary AS ds "
-        "INNER JOIN dbo.cities AS c ON c.city_id = ds.city_id "
-        "WHERE ds.city_id IN :city_ids "
-        "  AND ds.summary_date >= :start_date "
-        "  AND ds.summary_date <= :end_date "
-        "ORDER BY ds.summary_date ASC, c.city_name ASC"
-    ).bindparams(bindparam("city_ids", expanding=True))
-
     with engine.connect() as conn:
+        country_expr = "c.country, " if _has_country_column(conn) else ""
+        sql = text(
+            "SELECT "
+            f"  ds.summary_id, ds.city_id, c.city_name, c.city_key, {country_expr}ds.summary_date, "
+            "  ds.avg_temperature, ds.min_temperature, ds.max_temperature, "
+            "  ds.avg_humidity, ds.total_precipitation, ds.avg_wind_speed "
+            "FROM dbo.daily_summary AS ds "
+            "INNER JOIN dbo.cities AS c ON c.city_id = ds.city_id "
+            "WHERE ds.city_id IN :city_ids "
+            "  AND ds.summary_date >= :start_date "
+            "  AND ds.summary_date <= :end_date "
+            "ORDER BY ds.summary_date ASC, c.city_name ASC"
+        ).bindparams(bindparam("city_ids", expanding=True))
+
         df = pd.read_sql_query(
             sql,
             conn,
@@ -238,6 +287,7 @@ def query_daily_series(
             },
         )
     if not df.empty:
+        df = _apply_country_fallback(df)
         df["summary_date"] = pd.to_datetime(df["summary_date"])
         for col in (
             "avg_temperature",
@@ -260,20 +310,21 @@ def query_hourly_series(
     if not city_ids:
         return pd.DataFrame()
     start_ts, end_excl_ts = _utc_bounds_from_dates(start_date, end_date)
-    sql = text(
-        "SELECT "
-        "  w.weather_id, w.city_id, c.city_name, c.city_key, w.recorded_at, "
-        "  w.temperature_celsius, w.relative_humidity_pct, "
-        "  w.precipitation_mm, w.wind_speed_kmh, w.weather_code, w.extracted_at "
-        "FROM dbo.weather_clean AS w "
-        "INNER JOIN dbo.cities AS c ON c.city_id = w.city_id "
-        "WHERE w.city_id IN :city_ids "
-        "  AND w.recorded_at >= :start_ts "
-        "  AND w.recorded_at < :end_excl_ts "
-        "ORDER BY w.recorded_at ASC, c.city_name ASC"
-    ).bindparams(bindparam("city_ids", expanding=True))
-
     with engine.connect() as conn:
+        country_expr = "c.country, " if _has_country_column(conn) else ""
+        sql = text(
+            "SELECT "
+            f"  w.weather_id, w.city_id, c.city_name, c.city_key, {country_expr}w.recorded_at, "
+            "  w.temperature_celsius, w.relative_humidity_pct, "
+            "  w.precipitation_mm, w.wind_speed_kmh, w.weather_code, w.extracted_at "
+            "FROM dbo.weather_clean AS w "
+            "INNER JOIN dbo.cities AS c ON c.city_id = w.city_id "
+            "WHERE w.city_id IN :city_ids "
+            "  AND w.recorded_at >= :start_ts "
+            "  AND w.recorded_at < :end_excl_ts "
+            "ORDER BY w.recorded_at ASC, c.city_name ASC"
+        ).bindparams(bindparam("city_ids", expanding=True))
+
         df = pd.read_sql_query(
             sql,
             conn,
@@ -284,6 +335,7 @@ def query_hourly_series(
             },
         )
     if not df.empty:
+        df = _apply_country_fallback(df)
         df["recorded_at"] = pd.to_datetime(df["recorded_at"], utc=True)
         df["extracted_at"] = pd.to_datetime(df["extracted_at"], utc=True)
         for col in (
@@ -304,26 +356,29 @@ def query_city_comparison_summary(
 ) -> pd.DataFrame:
     if not city_ids:
         return pd.DataFrame()
-    sql = text(
-        "SELECT "
-        "  c.city_id, c.city_name, c.city_key, c.latitude, c.longitude, "
-        "  COUNT(ds.summary_id) AS days_count, "
-        "  AVG(CAST(ds.avg_temperature AS FLOAT)) AS avg_temperature, "
-        "  MIN(CAST(ds.min_temperature AS FLOAT)) AS min_temperature, "
-        "  MAX(CAST(ds.max_temperature AS FLOAT)) AS max_temperature, "
-        "  AVG(CAST(ds.avg_humidity AS FLOAT)) AS avg_humidity, "
-        "  SUM(COALESCE(CAST(ds.total_precipitation AS FLOAT), 0.0)) AS total_precipitation, "
-        "  AVG(CAST(ds.avg_wind_speed AS FLOAT)) AS avg_wind_speed "
-        "FROM dbo.daily_summary AS ds "
-        "INNER JOIN dbo.cities AS c ON c.city_id = ds.city_id "
-        "WHERE ds.city_id IN :city_ids "
-        "  AND ds.summary_date >= :start_date "
-        "  AND ds.summary_date <= :end_date "
-        "GROUP BY c.city_id, c.city_name, c.city_key, c.latitude, c.longitude "
-        "ORDER BY avg_temperature DESC"
-    ).bindparams(bindparam("city_ids", expanding=True))
-
     with engine.connect() as conn:
+        has_country = _has_country_column(conn)
+        country_select = "c.country, " if has_country else ""
+        country_group = "c.country, " if has_country else ""
+        sql = text(
+            "SELECT "
+            f"  c.city_id, c.city_name, c.city_key, {country_select}c.latitude, c.longitude, "
+            "  COUNT(ds.summary_id) AS days_count, "
+            "  AVG(CAST(ds.avg_temperature AS FLOAT)) AS avg_temperature, "
+            "  MIN(CAST(ds.min_temperature AS FLOAT)) AS min_temperature, "
+            "  MAX(CAST(ds.max_temperature AS FLOAT)) AS max_temperature, "
+            "  AVG(CAST(ds.avg_humidity AS FLOAT)) AS avg_humidity, "
+            "  SUM(COALESCE(CAST(ds.total_precipitation AS FLOAT), 0.0)) AS total_precipitation, "
+            "  AVG(CAST(ds.avg_wind_speed AS FLOAT)) AS avg_wind_speed "
+            "FROM dbo.daily_summary AS ds "
+            "INNER JOIN dbo.cities AS c ON c.city_id = ds.city_id "
+            "WHERE ds.city_id IN :city_ids "
+            "  AND ds.summary_date >= :start_date "
+            "  AND ds.summary_date <= :end_date "
+            f"GROUP BY c.city_id, c.city_name, c.city_key, {country_group}c.latitude, c.longitude "
+            "ORDER BY avg_temperature DESC"
+        ).bindparams(bindparam("city_ids", expanding=True))
+
         df = pd.read_sql_query(
             sql,
             conn,
@@ -334,7 +389,7 @@ def query_city_comparison_summary(
             },
         )
     if not df.empty:
-        df = _apply_coordinate_fallback(df)
+        df = _apply_country_fallback(_apply_coordinate_fallback(df))
         for col in (
             "avg_temperature",
             "min_temperature",
@@ -357,29 +412,32 @@ def query_latest_city_observations(
     if not city_ids:
         return pd.DataFrame()
     start_ts, end_excl_ts = _utc_bounds_from_dates(start_date, end_date)
-    sql = text(
-        "WITH ranked AS ( "
-        "  SELECT "
-        "    w.city_id, c.city_name, c.city_key, c.latitude, c.longitude, "
-        "    w.recorded_at, w.temperature_celsius, w.relative_humidity_pct, "
-        "    w.precipitation_mm, w.wind_speed_kmh, w.weather_code, w.extracted_at, "
-        "    ROW_NUMBER() OVER (PARTITION BY w.city_id ORDER BY w.recorded_at DESC) AS rn "
-        "  FROM dbo.weather_clean AS w "
-        "  INNER JOIN dbo.cities AS c ON c.city_id = w.city_id "
-        "  WHERE w.city_id IN :city_ids "
-        "    AND w.recorded_at >= :start_ts "
-        "    AND w.recorded_at < :end_excl_ts "
-        ") "
-        "SELECT "
-        "  city_id, city_name, city_key, latitude, longitude, "
-        "  recorded_at, temperature_celsius, relative_humidity_pct, "
-        "  precipitation_mm, wind_speed_kmh, weather_code, extracted_at "
-        "FROM ranked "
-        "WHERE rn = 1 "
-        "ORDER BY city_name ASC"
-    ).bindparams(bindparam("city_ids", expanding=True))
-
     with engine.connect() as conn:
+        has_country = _has_country_column(conn)
+        country_inner = "c.country, " if has_country else ""
+        country_outer = "country, " if has_country else ""
+        sql = text(
+            "WITH ranked AS ( "
+            "  SELECT "
+            f"    w.city_id, c.city_name, c.city_key, {country_inner}c.latitude, c.longitude, "
+            "    w.recorded_at, w.temperature_celsius, w.relative_humidity_pct, "
+            "    w.precipitation_mm, w.wind_speed_kmh, w.weather_code, w.extracted_at, "
+            "    ROW_NUMBER() OVER (PARTITION BY w.city_id ORDER BY w.recorded_at DESC) AS rn "
+            "  FROM dbo.weather_clean AS w "
+            "  INNER JOIN dbo.cities AS c ON c.city_id = w.city_id "
+            "  WHERE w.city_id IN :city_ids "
+            "    AND w.recorded_at >= :start_ts "
+            "    AND w.recorded_at < :end_excl_ts "
+            ") "
+            "SELECT "
+            f"  city_id, city_name, city_key, {country_outer}latitude, longitude, "
+            "  recorded_at, temperature_celsius, relative_humidity_pct, "
+            "  precipitation_mm, wind_speed_kmh, weather_code, extracted_at "
+            "FROM ranked "
+            "WHERE rn = 1 "
+            "ORDER BY city_name ASC"
+        ).bindparams(bindparam("city_ids", expanding=True))
+
         df = pd.read_sql_query(
             sql,
             conn,
@@ -390,7 +448,7 @@ def query_latest_city_observations(
             },
         )
     if not df.empty:
-        df = _apply_coordinate_fallback(df)
+        df = _apply_country_fallback(_apply_coordinate_fallback(df))
         df["recorded_at"] = pd.to_datetime(df["recorded_at"], utc=True)
         df["extracted_at"] = pd.to_datetime(df["extracted_at"], utc=True)
     return df
@@ -398,20 +456,6 @@ def query_latest_city_observations(
 
 def query_pipeline_monitoring(engine: Engine) -> Dict[str, Any]:
     """Compute warehouse-level freshness, coverage, null, and duplicate checks."""
-    per_city_sql = text(
-        "SELECT "
-        "  c.city_id, c.city_name, c.city_key, "
-        "  COUNT(w.weather_id) AS hourly_records, "
-        "  MIN(w.recorded_at) AS first_observation, "
-        "  MAX(w.recorded_at) AS latest_observation, "
-        "  MAX(w.extracted_at) AS latest_extraction, "
-        "  (SELECT COUNT(*) FROM dbo.daily_summary AS ds WHERE ds.city_id = c.city_id) AS daily_summary_count "
-        "FROM dbo.cities AS c "
-        "LEFT JOIN dbo.weather_clean AS w ON w.city_id = c.city_id "
-        "GROUP BY c.city_id, c.city_name, c.city_key "
-        "ORDER BY c.city_name ASC"
-    )
-
     null_checks_sql = text(
         "SELECT "
         "  COUNT(*) AS total_rows, "
@@ -449,6 +493,22 @@ def query_pipeline_monitoring(engine: Engine) -> Dict[str, Any]:
     )
 
     with engine.connect() as conn:
+        has_country = _has_country_column(conn)
+        country_select = "c.country, " if has_country else ""
+        country_group = ", c.country" if has_country else ""
+        per_city_sql = text(
+            "SELECT "
+            f"  c.city_id, c.city_name, c.city_key, {country_select}"
+            "  COUNT(w.weather_id) AS hourly_records, "
+            "  MIN(w.recorded_at) AS first_observation, "
+            "  MAX(w.recorded_at) AS latest_observation, "
+            "  MAX(w.extracted_at) AS latest_extraction, "
+            "  (SELECT COUNT(*) FROM dbo.daily_summary AS ds WHERE ds.city_id = c.city_id) AS daily_summary_count "
+            "FROM dbo.cities AS c "
+            "LEFT JOIN dbo.weather_clean AS w ON w.city_id = c.city_id "
+            f"GROUP BY c.city_id, c.city_name, c.city_key{country_group} "
+            "ORDER BY c.city_name ASC"
+        )
         per_city_df = pd.read_sql_query(per_city_sql, conn)
         null_row = dict(conn.execute(null_checks_sql).mappings().one())
         hourly_dups = int(conn.execute(duplicate_check_sql).scalar_one() or 0)
@@ -456,6 +516,7 @@ def query_pipeline_monitoring(engine: Engine) -> Dict[str, Any]:
         coord_row = dict(conn.execute(coord_check_sql).mappings().one())
 
     if not per_city_df.empty:
+        per_city_df = _apply_country_fallback(per_city_df)
         for col in ("first_observation", "latest_observation", "latest_extraction"):
             per_city_df[col] = pd.to_datetime(per_city_df[col], utc=True, errors="coerce")
 
@@ -472,6 +533,7 @@ def query_pipeline_monitoring(engine: Engine) -> Dict[str, Any]:
 EXPLORER_SORT_COLUMNS: Dict[str, str] = {
     "recorded_at": "w.recorded_at",
     "city_name": "c.city_name",
+    "country": "c.country",
     "temperature_celsius": "w.temperature_celsius",
     "relative_humidity_pct": "w.relative_humidity_pct",
     "precipitation_mm": "w.precipitation_mm",
@@ -490,31 +552,35 @@ def query_explorer_count(
         return 0
     start_ts, end_excl_ts = _utc_bounds_from_dates(start_date, end_date)
     cleaned = (search_text or "").strip().lower()
-    search_clause = ""
     params: Dict[str, Any] = {
         "city_ids": [int(c) for c in city_ids],
         "start_ts": start_ts,
         "end_excl_ts": end_excl_ts,
     }
-    if cleaned:
-        search_clause = (
-            "  AND (LOWER(c.city_name) LIKE :search_pat "
-            "       OR LOWER(c.city_key) LIKE :search_pat "
-            "       OR LOWER(CAST(w.recorded_at AS VARCHAR(40))) LIKE :search_pat) "
-        )
-        params["search_pat"] = f"%{cleaned}%"
-
-    sql = text(
-        "SELECT COUNT(*) AS row_count "
-        "FROM dbo.weather_clean AS w "
-        "INNER JOIN dbo.cities AS c ON c.city_id = w.city_id "
-        "WHERE w.city_id IN :city_ids "
-        "  AND w.recorded_at >= :start_ts "
-        "  AND w.recorded_at < :end_excl_ts "
-        f"{search_clause}"
-    ).bindparams(bindparam("city_ids", expanding=True))
 
     with engine.connect() as conn:
+        has_country = _has_country_column(conn)
+        search_clause = ""
+        if cleaned:
+            country_search = " OR LOWER(COALESCE(c.country, '')) LIKE :search_pat" if has_country else ""
+            search_clause = (
+                "  AND (LOWER(c.city_name) LIKE :search_pat "
+                "       OR LOWER(c.city_key) LIKE :search_pat "
+                f"       {country_search} "
+                "       OR LOWER(CAST(w.recorded_at AS VARCHAR(40))) LIKE :search_pat) "
+            )
+            params["search_pat"] = f"%{cleaned}%"
+
+        sql = text(
+            "SELECT COUNT(*) AS row_count "
+            "FROM dbo.weather_clean AS w "
+            "INNER JOIN dbo.cities AS c ON c.city_id = w.city_id "
+            "WHERE w.city_id IN :city_ids "
+            "  AND w.recorded_at >= :start_ts "
+            "  AND w.recorded_at < :end_excl_ts "
+            f"{search_clause}"
+        ).bindparams(bindparam("city_ids", expanding=True))
+
         count = conn.execute(sql, params).scalar_one()
     return int(count or 0)
 
@@ -538,8 +604,6 @@ def query_explorer_page(
     if not valid_cols:
         valid_cols = ["recorded_at", "city_name", "temperature_celsius"]
 
-    select_clause = ", ".join(f"{EXPLORER_COLUMNS[c][0]} AS {c}" for c in valid_cols)
-    order_expr = EXPLORER_SORT_COLUMNS.get(sort_col, "w.recorded_at")
     direction = "DESC" if sort_desc else "ASC"
     start_ts, end_excl_ts = _utc_bounds_from_dates(start_date, end_date)
     cleaned = (search_text or "").strip().lower()
@@ -551,32 +615,53 @@ def query_explorer_page(
         "limit": int(max(1, limit)),
         "offset": int(max(0, offset)),
     }
-    search_clause = ""
-    if cleaned:
-        search_clause = (
-            "  AND (LOWER(c.city_name) LIKE :search_pat "
-            "       OR LOWER(c.city_key) LIKE :search_pat "
-            "       OR LOWER(CAST(w.recorded_at AS VARCHAR(40))) LIKE :search_pat) "
-        )
-        params["search_pat"] = f"%{cleaned}%"
 
     is_sqlite = engine.dialect.name == "sqlite"
     pagination = "LIMIT :limit OFFSET :offset" if is_sqlite else "OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY"
 
-    sql = text(
-        f"SELECT {select_clause} "
-        "FROM dbo.weather_clean AS w "
-        "INNER JOIN dbo.cities AS c ON c.city_id = w.city_id "
-        "WHERE w.city_id IN :city_ids "
-        "  AND w.recorded_at >= :start_ts "
-        "  AND w.recorded_at < :end_excl_ts "
-        f"{search_clause}"
-        f"ORDER BY {order_expr} {direction}, c.city_name ASC "
-        f"{pagination}"
-    ).bindparams(bindparam("city_ids", expanding=True))
-
     with engine.connect() as conn:
+        has_country = _has_country_column(conn)
+        sql_cols = [c for c in valid_cols if has_country or c != "country"]
+        need_city_key_for_fallback = (not has_country) and ("country" in valid_cols) and ("city_key" not in sql_cols)
+        if need_city_key_for_fallback:
+            sql_cols.append("city_key")
+
+        select_clause = ", ".join(f"{EXPLORER_COLUMNS[c][0]} AS {c}" for c in sql_cols)
+        order_expr = EXPLORER_SORT_COLUMNS.get(sort_col, "w.recorded_at")
+        if sort_col == "country" and not has_country:
+            order_expr = "c.city_name"
+
+        search_clause = ""
+        if cleaned:
+            country_search = " OR LOWER(COALESCE(c.country, '')) LIKE :search_pat" if has_country else ""
+            search_clause = (
+                "  AND (LOWER(c.city_name) LIKE :search_pat "
+                "       OR LOWER(c.city_key) LIKE :search_pat "
+                f"       {country_search} "
+                "       OR LOWER(CAST(w.recorded_at AS VARCHAR(40))) LIKE :search_pat) "
+            )
+            params["search_pat"] = f"%{cleaned}%"
+
+        sql = text(
+            f"SELECT {select_clause} "
+            "FROM dbo.weather_clean AS w "
+            "INNER JOIN dbo.cities AS c ON c.city_id = w.city_id "
+            "WHERE w.city_id IN :city_ids "
+            "  AND w.recorded_at >= :start_ts "
+            "  AND w.recorded_at < :end_excl_ts "
+            f"{search_clause}"
+            f"ORDER BY {order_expr} {direction}, c.city_name ASC "
+            f"{pagination}"
+        ).bindparams(bindparam("city_ids", expanding=True))
+
         df = pd.read_sql_query(sql, conn, params=params)
+
+    if "country" in valid_cols:
+        df = _apply_country_fallback(df)
+        if need_city_key_for_fallback and "city_key" in df.columns:
+            df = df.drop(columns=["city_key"])
+        df = df[[c for c in valid_cols if c in df.columns]]
+
     for ts_col in ("recorded_at", "extracted_at"):
         if ts_col in df.columns:
             df[ts_col] = pd.to_datetime(df[ts_col], utc=True, errors="coerce")
@@ -586,7 +671,7 @@ def query_explorer_page(
 def query_table_statistics(engine: Engine) -> pd.DataFrame:
     """Return real row counts and roles for all five WeatherDataWarehouse tables."""
     tables = [
-        ("dbo.cities", "City reference metadata & coordinates"),
+        ("dbo.cities", "City reference metadata, country & coordinates"),
         ("dbo.weather_clean", "Cleaned hourly weather observations"),
         ("dbo.daily_summary", "Daily UTC weather aggregations"),
         ("dbo.staging_weather", "Incoming ETL staging snapshot"),
@@ -720,4 +805,3 @@ def clear_all_caches() -> None:
 @st.cache_data(ttl=_CACHE_TTL, show_spinner=False)
 def get_table_statistics() -> pd.DataFrame:
     return query_table_statistics(get_engine())
-

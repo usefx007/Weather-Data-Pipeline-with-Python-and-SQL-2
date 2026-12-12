@@ -777,6 +777,69 @@ def build_theme_css(theme: str) -> str:
             box-shadow: 0 0 0 2px var(--hover-bg) !important;
         }}
 
+
+        /* ------------------------------------------------------------------
+         * Segmented Control (Focus Mode: Single City / Compare Cities / All)
+         * ------------------------------------------------------------------ */
+        [data-testid="stSegmentedControl"] [data-baseweb="button-group"] {{
+            background-color: var(--input-bg) !important;
+            border: 1px solid var(--border) !important;
+            border-radius: 8px !important;
+            padding: 2px !important;
+            gap: 2px !important;
+        }}
+
+        [data-testid="stSegmentedControl"] button {{
+            background-color: transparent !important;
+            color: var(--text-secondary) !important;
+            border: 1px solid transparent !important;
+            border-radius: 6px !important;
+            font-size: 0.80rem !important;
+            font-weight: 500 !important;
+            opacity: 1 !important;
+            transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+        }}
+
+        [data-testid="stSegmentedControl"] button p,
+        [data-testid="stSegmentedControl"] button span {{
+            color: var(--text-secondary) !important;
+            opacity: 1 !important;
+        }}
+
+        [data-testid="stSegmentedControl"] button:hover {{
+            background-color: var(--hover-bg) !important;
+            color: var(--text-main) !important;
+        }}
+
+        [data-testid="stSegmentedControl"] button:hover p,
+        [data-testid="stSegmentedControl"] button:hover span {{
+            color: var(--text-main) !important;
+        }}
+
+        [data-testid="stSegmentedControl"] button[data-testid="stBaseButton-segmented_controlActive"],
+        [data-testid="stSegmentedControl"] button[aria-pressed="true"],
+        [data-testid="stSegmentedControl"] button[aria-checked="true"] {{
+            background-color: var(--btn-primary-bg) !important;
+            color: var(--btn-primary-text) !important;
+            border-color: var(--btn-primary-bg) !important;
+            font-weight: 600 !important;
+        }}
+
+        [data-testid="stSegmentedControl"] button[data-testid="stBaseButton-segmented_controlActive"] p,
+        [data-testid="stSegmentedControl"] button[data-testid="stBaseButton-segmented_controlActive"] span,
+        [data-testid="stSegmentedControl"] button[aria-pressed="true"] p,
+        [data-testid="stSegmentedControl"] button[aria-pressed="true"] span,
+        [data-testid="stSegmentedControl"] button[aria-checked="true"] p,
+        [data-testid="stSegmentedControl"] button[aria-checked="true"] span {{
+            color: var(--btn-primary-text) !important;
+            font-weight: 600 !important;
+        }}
+
+        [data-testid="stSegmentedControl"] button:focus-visible {{
+            outline: 2px solid var(--focus-ring) !important;
+            outline-offset: 1px !important;
+        }}
+
         /* Primary Buttons */
         button[data-testid="stBaseButton-primary"],
         button[data-testid="baseButton-primary"],

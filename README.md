@@ -2,7 +2,7 @@
 
 **Digital Egypt Pioneers Initiative (DEPI) — Data Engineering Track**
 
-An end-to-end automated data engineering project that extracts historical hourly weather observations from the Open-Meteo Historical Archive API for five Egyptian cities, transforms and validates them into clean datasets, loads them incrementally into Microsoft SQL Server, orchestrates daily execution with Apache Airflow, and serves an interactive **Egypt Weather Analytics Dashboard** powered by Streamlit and Plotly.
+An end-to-end automated data engineering project that extracts historical hourly weather observations from the Open-Meteo Historical Archive API for **10 international cities across 6 countries** (Egypt, Saudi Arabia, United Arab Emirates, Japan, United States, and Germany), transforms and validates them into clean datasets, loads them incrementally into Microsoft SQL Server, orchestrates daily execution with Apache Airflow, and serves an interactive **Global Weather Analytics Dashboard** powered by Streamlit and Plotly.
 
 ## Architecture
 
@@ -45,7 +45,7 @@ flowchart LR
 
 ## Interactive Dashboard Features
 
-The **Egypt Weather Analytics Dashboard** (`http://localhost:8501`) is organized into five interactive pages backed by parameterized SQL Server queries and configurable caching:
+The **Global Weather Analytics Dashboard** (`http://localhost:8501`) is organized into five interactive pages backed by parameterized SQL Server queries and configurable caching:
 
 1. **Overview (`app.py`)**: Dynamic KPI cards (monitored cities, hourly record count, average/min/max temperature, average humidity, total precipitation, average wind speed), separate extraction vs. observation freshness badges, warehouse date coverage, interactive daily/hourly temperature trend, selectable city comparison bar chart, and an Egypt Weather Conditions Map using verified coordinates.
 2. **City Analysis (`pages/1_City_Analysis.py`)**: Single-city meteorological deep dive with daily min/avg/max temperature bands + 7-day moving average, hourly temperature/humidity/wind speed trends, daily precipitation bars, Date × Hour-of-Day temperature heatmap, temperature distribution histogram with marginal box plot, and full descriptive statistics.
@@ -55,8 +55,9 @@ The **Egypt Weather Analytics Dashboard** (`http://localhost:8501`) is organized
 
 ### Global Sidebar Controls & Data Refresh Behavior
 
-- **City multi-select** and **UTC date range picker** initialized dynamically from actual min/max dates in SQL Server.
-- **Granularity toggle** (`Daily` / `Hourly`) and **Display Timezone** (`UTC` / `Africa/Cairo`).
+- **Cascading Country & City multi-selects** and **UTC date range picker** initialized dynamically from actual min/max dates in SQL Server.
+- **Granularity toggle** (`Daily` / `Hourly`) and **Display Timezone** (`UTC`, `Africa/Cairo`, `Asia/Riyadh`, `Asia/Dubai`, `Asia/Tokyo`, `America/Chicago`, `Europe/Berlin`).
+- **Minimalist Black Default + Light Mode Toggle** with persistent preference and WCAG 2.2 AA contrast.
 - **Automatic & Manual Updates**: Airflow schedules `weather_pipeline_dag` `@daily`. After a DAG run commits new data to SQL Server, the dashboard picks it up automatically once the Streamlit cache expires (`DASHBOARD_CACHE_TTL_SECONDS`, default `300` seconds) or immediately when clicking **Refresh Data** in the sidebar. Streamlit never runs a duplicate extraction pipeline.
 
 ## Quick Start (One-Command Docker Deployment)
@@ -87,7 +88,7 @@ Requires Docker Engine/Desktop with Compose v2, Linux x86-64 container support, 
 
 | Service | Address | Notes |
 |---|---|---|
-| **Egypt Weather Analytics Dashboard** | <http://localhost:8501> | Bound to `127.0.0.1` (`DASHBOARD_PORT`) |
+| **Global Weather Analytics Dashboard** | <http://localhost:8501> | Bound to `127.0.0.1` (`DASHBOARD_PORT`) |
 | **Apache Airflow Web UI** | <http://localhost:8080> | Log in with `AIRFLOW_ADMIN_USERNAME` / `AIRFLOW_ADMIN_PASSWORD` |
 | **SQL Server (from Windows/Host)** | `127.0.0.1,1434` | Internal container port is `1433` (`DB_SERVER=mssql`, `DB_PORT=1433`) |
 
@@ -130,11 +131,12 @@ Requires Docker Engine/Desktop with Compose v2, Linux x86-64 container support, 
 
 ## Pipeline Stages & Warehouse Schema
 
-1. **Extraction (`extraction/`)**: Fetches hourly `temperature_2m`, `relative_humidity_2m`, `precipitation`, `wind_speed_10m`, and `weather_code` for Cairo, Alexandria, Mansoura, Aswan, and Port Said over a rolling 30-day archive window with a 5-day availability buffer. Raw JSON snapshots are saved under `data/raw/`.
+1. **Extraction (`extraction/`)**: Fetches hourly `temperature_2m`, `relative_humidity_2m`, `precipitation`, `wind_speed_10m`, and `weather_code` for **10 cities across 6 countries** — Cairo, Alexandria, Mansoura, Aswan, Port Said (Egypt), Makkah (Saudi Arabia), Dubai (United Arab Emirates), Tokyo (Japan), Houston, Texas (United States), and Berlin (Germany) — over a rolling 30-day archive window (~7,200 hourly rows) with a 5-day availability buffer. Raw JSON snapshots are saved under `data/raw/`.
 2. **Transformation (`transformation/`)**: Normalizes timestamps to UTC, deduplicates by `(city_key, time)`, validates/interpolates short interior gaps (<= 3 hours) for temperature/humidity/wind speed, preserves missing precipitation/weather codes, and outputs `weather_staging.csv`.
 3. **Warehouse (`database/`)**: `WeatherDataWarehouse` contains `dbo.cities`, `dbo.staging_weather`, `dbo.weather_clean`, `dbo.daily_summary`, and `dbo.raw_weather` (schema provision; raw JSON currently lives on disk in `data/raw/`).
    - `01_create_database.sql` and `02_seed_cities.sql` are non-destructive and idempotent.
-   - `03_backfill_city_coordinates.sql` safely populates `NULL` latitude/longitude values in `dbo.cities` using the verified coordinates from `extraction/config.py`.
+   - `01_create_database.sql` also idempotently adds `country NVARCHAR(100) NULL` and index `IX_cities_country` to `dbo.cities` on existing databases without dropping or deleting data.
+   - `03_backfill_city_coordinates.sql` safely populates `NULL` country, latitude, and longitude values in `dbo.cities` for all 10 cities using the verified values from `extraction/config.py`.
    - `04_create_dashboard_readonly_user.sql` idempotently provisions a `db_datareader`-only SQL login/user for the dashboard when `DASHBOARD_DB_PASSWORD` is configured.
 4. **Analytics (`analytics/`)**: Defines 9 SQL Server views (`vw_daily_avg_temperature`, `vw_temperature_moving_avg_7d`, `vw_precipitation_statistics`, `vw_humidity_analysis`, etc.) and a Jupyter analysis notebook.
 5. **Orchestration (`orchestration/`)**: `weather_pipeline_dag` runs 8 sequential tasks (`extract_weather_data` → `transform_and_clean_data` → `load_staging` → `validate_staging` → `incremental_load` → `validate_clean` → `daily_summary` → `validate_final`) daily in UTC.

@@ -362,6 +362,7 @@ def save_raw_weather_data(
     else:
         resolved_city = {
             "display_name": city_key.replace("_", " ").title(),
+            "country": "Unknown",
             "latitude": request_params.get("latitude", 0.0),
             "longitude": request_params.get("longitude", 0.0),
             "folder_name": city_key.lower().replace(" ", "_"),
@@ -385,6 +386,7 @@ def save_raw_weather_data(
         "metadata": {
             "city": resolved_city.get("display_name", city_key),
             "city_key": city_key,
+            "country": resolved_city.get("country", "Unknown"),
             "latitude": resolved_city.get("latitude", request_params.get("latitude")),
             "longitude": resolved_city.get("longitude", request_params.get("longitude")),
             "source": "Open-Meteo Historical Weather API",

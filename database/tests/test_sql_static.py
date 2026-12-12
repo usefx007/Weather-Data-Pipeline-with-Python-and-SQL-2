@@ -40,7 +40,7 @@ def test_no_merge_statement_remains():
         assert "MERGE" not in sql.upper()
 
 
-@pytest.mark.parametrize("name", ["01_create_database.sql", "02_seed_cities.sql"])
+@pytest.mark.parametrize("name", ["01_create_database.sql", "02_seed_cities.sql", "03_backfill_city_coordinates.sql"])
 def test_setup_scripts_are_non_destructive_and_portable(name):
     sql = _script(name)
     code = re.sub(r"/\*.*?\*/", "", sql, flags=re.S)           # strip block comments
@@ -76,8 +76,28 @@ def test_required_constraints_present_in_schema_script():
         assert name in sql
 
 
-def test_seed_script_inserts_the_five_cities_idempotently():
+def test_seed_script_inserts_all_ten_cities_idempotently():
     sql = _script("02_seed_cities.sql")
-    for key in ("cairo", "alexandria", "mansoura", "aswan", "port_said"):
-        assert f"'{key}'" in sql
+    expected_keys = (
+        "cairo",
+        "alexandria",
+        "mansoura",
+        "aswan",
+        "port_said",
+        "makkah",
+        "dubai",
+        "tokyo",
+        "houston",
+        "berlin",
+    )
+    for key in expected_keys:
+        assert f"'{key}'" in sql, f"Missing city_key {key} in 02_seed_cities.sql"
+    for country in ("Egypt", "Saudi Arabia", "United Arab Emirates", "Japan", "United States", "Germany"):
+        assert f"N'{country}'" in sql, f"Missing country {country} in 02_seed_cities.sql"
     assert "WHERE NOT EXISTS" in sql
+
+
+def test_schema_adds_country_column_idempotently():
+    sql = _script("01_create_database.sql")
+    assert "COL_LENGTH(N'dbo.cities', N'country') IS NULL" in sql
+    assert "IX_cities_country" in sql
